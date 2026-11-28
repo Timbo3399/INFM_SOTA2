@@ -4,6 +4,7 @@ Unter ``torchrun`` mit mehreren Prozessen trainiert ``fit`` mit DDP. Die
 Prozessgruppe startet das Einstiegsskript vorher (``init_distributed``).
 """
 
+import math
 import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -13,6 +14,7 @@ import torch
 import wandb
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel
+from torch.optim.lr_scheduler import ReduceLROnPlateau
 
 from infm_sota2.data.splits import TextSplits
 from infm_sota2.env import WANDB_ENTITY, WANDB_PROJECT, Environment
@@ -22,6 +24,21 @@ from infm_sota2.training.loop import (
     load_checkpoint,
     train,
 )
+
+
+@dataclass(frozen=True)
+class PlateauSettings:
+    factor: float = 0.5
+    patience: int = 3
+    min_lr: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.factor < 1.0:
+            raise ValueError("train.lr_plateau.factor must be between 0 and 1")
+        if self.patience < 0:
+            raise ValueError("train.lr_plateau.patience must be non-negative")
+        if not math.isfinite(self.min_lr) or self.min_lr < 0.0:
+            raise ValueError("train.lr_plateau.min_lr must be finite and non-negative")
 
 
 @dataclass(frozen=True)
@@ -37,6 +54,7 @@ class TrainConfig:
     compile_backend: str | None  # None: nicht kompilieren
     fused_adamw: bool  # Optimizer-Schritt in zusammengefassten Kernels, nur CUDA
     seed: int
+    lr_plateau: PlateauSettings | None = None
 
 
 class Trainer:
@@ -75,6 +93,10 @@ class Trainer:
             )
         if config.fused_adamw and env.device.type != "cuda":
             raise ValueError(f"fused AdamW needs CUDA, got device {env.device}")
+        if config.lr_plateau is not None and config.lr_plateau.min_lr > learning_rate:
+            raise ValueError(
+                "train.lr_plateau.min_lr must be <= the initial learning rate"
+            )
         local_batch_size = config.batch_size // env.world_size
         if env.launched_by_torchrun:
             train_loader = data.distributed_train_loader(
@@ -104,6 +126,15 @@ class Trainer:
             weight_decay=config.weight_decay,
             fused=True if config.fused_adamw else None,
         )
+        scheduler = None
+        if config.lr_plateau is not None:
+            scheduler = ReduceLROnPlateau(
+                optimizer,
+                mode="min",
+                factor=config.lr_plateau.factor,
+                patience=config.lr_plateau.patience,
+                min_lr=config.lr_plateau.min_lr,
+            )
 
         main_process = env.rank == 0
         run = wandb.init(
@@ -150,6 +181,8 @@ class Trainer:
             checkpoint_metadata={"name": name, "learning_rate": learning_rate},
             log=log,
             eval_model=model,
+            scheduler=scheduler,
+            sync_validation=env.world_size > 1 and scheduler is not None,
         )
         result = replace(
             result,

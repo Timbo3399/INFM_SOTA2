@@ -1,7 +1,1 @@
-from infm_sota2.data import create_dataloader
-from infm_sota2.model import GPTModel
-
-__all__ = [
-    "create_dataloader",
-    "GPTModel",
-]
+"""Train a GPT-2-style language model on plain text."""

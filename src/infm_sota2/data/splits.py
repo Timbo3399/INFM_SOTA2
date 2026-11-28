@@ -1,6 +1,7 @@
 """Buchtext bereinigen, in Training, Validierung und Test teilen und Loader bauen."""
 
 from dataclasses import dataclass
+from io import StringIO
 from pathlib import Path
 from typing import Literal
 
@@ -12,6 +13,39 @@ from infm_sota2.data.cleaning import CleaningStats, clean_book_text, split_text
 from infm_sota2.data.dataset import BPEDataset
 
 Split = Literal["train", "val", "test"]
+
+
+def _read_corpus(path: Path) -> str:
+    if path.suffix.lower() != ".parquet":
+        return path.read_text(encoding="utf-8")
+
+    shards = [path] if path.is_file() else sorted(path.parent.glob(path.name))
+    shards = [shard for shard in shards if shard.is_file()]
+    if not shards:
+        raise FileNotFoundError(f"No Parquet files match {path}")
+
+    try:
+        import pyarrow.parquet as parquet
+    except ModuleNotFoundError as error:
+        if error.name != "pyarrow":
+            raise
+        raise RuntimeError(
+            "Parquet input requires PyArrow in the training environment"
+        ) from error
+
+    with StringIO() as text:
+        for shard in shards:
+            with parquet.ParquetFile(shard) as source:
+                if "text" not in source.schema_arrow.names:
+                    raise ValueError(f"{shard} has no 'text' column")
+                row = 0
+                for batch in source.iter_batches(columns=["text"]):
+                    for value in batch.column(0).to_pylist():
+                        row += 1
+                        if not isinstance(value, str):
+                            raise ValueError(f"{shard}: expected text at row {row}")
+                        text.write(value.rstrip("\n") + "\n")
+        return text.getvalue().replace("\r\n", "\n").replace("\r", "\n")
 
 
 @dataclass(frozen=True)
@@ -39,9 +73,8 @@ class TextSplits:
         max_chars: dict[str, int] | None,
         seq_len: int,
     ) -> "TextSplits":
-        """Liest ``data_dir / file``, bereinigt den Erzählteil und teilt ihn an
-        Absatzgrenzen. ``max_chars`` kürzt jeden Teil (nur für den Smoke-Test)."""
-        raw_text = (data_dir / file).read_text(encoding="utf-8")
+        """Read UTF-8 text or Parquet text shards and split at paragraph boundaries."""
+        raw_text = _read_corpus(data_dir / file)
         text, stats = clean_book_text(
             raw_text, start_line=start_line, end_line=end_line, book_title=book_title
         )

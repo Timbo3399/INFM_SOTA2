@@ -1,212 +1,230 @@
-"""Job 1, Teil 2 (Lauf Nr. 1): Benchmark auf einer GPU, ohne Training.
-
-(a) Die sechs Varianten von Folie 20 aus Woche 5 mit GPT-2 Small, Batch 4 und
-1024 Tokens. So steht die GPU des Clusters neben der A100 aus Woche 5.
-(b) Variante 6 (``GPTModelV2``, 16 Bit mit ``autocast``, ``torch.compile``) mit
-256 Tokens wie im Training, für wachsende Batchgrößen bis zum ersten
-Speicherfehler. Das ergibt die Obergrenze für die Suche nach Batchgröße und
-Lernrate.
-
-Aufruf: ``python -m infm_sota2.cluster.benchmark [--smoke]``, auf dem Cluster
-über ``slurm/check.sbatch``.
-"""
+"""Measure single-device GPTModelV2 training steps on synthetic tokens."""
 
 import argparse
+import gc
 import getpass
+import math
 import os
-from collections.abc import Sequence
-from dataclasses import asdict
-from typing import Any
+import time
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import cast
 
 import torch
+from torch import nn
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from infm_sota2.benchmark import (
-    Benchmark,
-    BenchmarkResult,
-    Precision,
-    Variant,
-    has_bf16,
-    slide20_variants,
-)
-from infm_sota2.cluster.check import collect_info
+from infm_sota2.cluster.config import RunConfig, config_dict, load_config
 from infm_sota2.cluster.results import result_path, write_result
 from infm_sota2.env import Environment
-from infm_sota2.model import GPT2_SMALL_CONFIG
+from infm_sota2.model import GPTModelV2, build_model
+from infm_sota2.training import TrainPrecision, batch_loss
 
-SCAN_BATCH_SIZES = (8, 16, 32, 64, 128, 256, 512)
-
-# (a) wie im Notebook von Woche 5
-VARIANT_SETTINGS = {
-    "batch_size": 4,
-    "seq_len": 1024,
-    "warmup_steps": 3,
-    "measure_steps": 10,
-    "seed": 123,
+# Dense peak TFLOP/s carried over from the original benchmark. Match longer
+# names first. For unlisted GPUs, throughput and timing are still available.
+_GPU_PEAKS = {
+    "L40S": (91.6, 362.05, 362.05),
+    "L4": (30.3, 121.0, 121.0),
+    "A100": (19.5, 312.0, 312.0),
+    "H100 PCIe": (51.0, 756.5, 756.5),
+    "H100 NVL": (60.0, 835.5, 835.5),
+    "H100": (67.0, 989.5, 989.5),
+    "T4": (8.1, 65.0, None),
 }
-# (b) Kontext wie im Training, Schritte wie in (a)
-SCAN_SEQ_LEN = 256
-
-# --smoke: das winzige Modell aus dem Smoke-Test von Woche 5
-SMOKE_CONFIG = {
-    **GPT2_SMALL_CONFIG,
-    "context_length": 32,
-    "emb_dim": 32,
-    "n_heads": 2,
-    "n_layers": 2,
-}
-SMOKE_SETTINGS = {
-    "batch_size": 2,
-    "seq_len": 32,
-    "warmup_steps": 1,
-    "measure_steps": 2,
-    "seed": 123,
-}
-SMOKE_BATCH_SIZES = (2, 4)
+_PRECISIONS = ("fp32", "fp16-mixed", "bf16-mixed")
+_AUTOCAST = {"fp32": None, "fp16-mixed": torch.float16, "bf16-mixed": torch.bfloat16}
 
 
-def batch_scan(
-    model_config: dict[str, Any],
-    seq_len: int,
-    batch_sizes: Sequence[int],
+@dataclass(frozen=True)
+class Variant:
+    name: str
+    precision: TrainPrecision
+    compile_backend: str | None = None
+    math_only: bool = False
+
+
+def _measure(
+    config: RunConfig,
+    env: Environment,
     variant: Variant,
-    warmup_steps: int,
-    measure_steps: int,
-    device: torch.device,
-    seed: int,
-) -> list[tuple[int, BenchmarkResult]]:
-    """Misst ``variant`` für jede Batchgröße und hört nach dem ersten Fehler auf."""
-    results = []
-    for batch_size in batch_sizes:
-        if variant.compile_backend is not None:
-            # Frisch kompilieren wie in einem Training mit fester Batchgröße. Sonst
-            # sammelt torch.compile Kompilierungen an, und nach seinem Limit liefen
-            # spätere Batchgrößen still ohne compile.
-            torch.compiler.reset()
-        bench = Benchmark(
-            model_config, batch_size, seq_len, warmup_steps, measure_steps, device, seed
+    batch_size: int,
+    warmup: int,
+    steps: int,
+) -> dict[str, object]:
+    device = env.device
+    cuda = device.type == "cuda"
+    model = build_model(GPTModelV2, config.model, config.seed, device)
+    step_model = model
+    if variant.compile_backend is not None:
+        torch.compiler.reset()
+        step_model = cast(
+            nn.Module, torch.compile(model, backend=variant.compile_backend)
         )
-        result = bench.run(variant)
-        results.append((batch_size, result))
-        if result.error is not None:
-            break
-    return results
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=config.train.learning_rate,
+        weight_decay=config.train.weight_decay,
+        fused=config.train.fused_adamw,
+    )
+    scaler = torch.amp.GradScaler(
+        device.type, enabled=variant.precision == "fp16-mixed"
+    )
+    seq_len = config.data.seq_len
+    tokens = torch.randint(
+        int(config.model["vocab_size"]), (batch_size, seq_len + 1), device=device
+    )
+    inputs = tokens[:, :-1].contiguous()
+    targets = tokens[:, 1:].contiguous()
+    dtype = _AUTOCAST[variant.precision]
+
+    def step() -> None:
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast(device.type, dtype=dtype, enabled=dtype is not None):
+            loss = batch_loss(step_model, inputs, targets)
+        if not math.isfinite(loss.item()):
+            raise FloatingPointError("Non-finite benchmark loss")
+        scaler.scale(loss).backward()
+        scaler.unscale_(optimizer)
+        nn.utils.clip_grad_norm_(model.parameters(), config.train.grad_clip)
+        scaler.step(optimizer)
+        scaler.update()
+
+    if cuda:
+        torch.cuda.reset_peak_memory_stats(device)
+    kernel = sdpa_kernel(SDPBackend.MATH) if variant.math_only else nullcontext()
+    with kernel:
+        for _ in range(warmup):
+            step()
+        if cuda:
+            torch.cuda.synchronize(device)
+        start = time.perf_counter()
+        for _ in range(steps):
+            step()
+        if cuda:
+            torch.cuda.synchronize(device)
+    seconds_per_step = (time.perf_counter() - start) / steps
+    throughput = batch_size * seq_len / seconds_per_step
+    flops = 6 * sum(
+        layer.weight.numel()
+        for layer in model.modules()
+        if isinstance(layer, nn.Linear)
+    ) + 12 * int(config.model["n_layers"]) * seq_len * int(config.model["emb_dim"])
+    gpu = env.gpu_name or ""
+    peak = next(
+        (
+            peaks[_PRECISIONS.index(variant.precision)]
+            for key, peaks in _GPU_PEAKS.items()
+            if key in gpu
+        ),
+        None,
+    )
+    return {
+        "tokens_per_second": throughput,
+        "ms_per_step": seconds_per_step * 1000,
+        "peak_memory_gib": torch.cuda.max_memory_allocated(device) / 2**30
+        if cuda
+        else None,
+        "mfu": throughput * flops / (peak * 1e12) if peak else None,
+        "error": None,
+    }
 
 
-def format_table(first_column: str, rows: list[tuple[str, BenchmarkResult]]) -> str:
-    def number(value: float | None, digits: int) -> str:
-        return "-" if value is None else f"{value:,.{digits}f}"
-
-    lines = [
-        f"{first_column:<26} {'Tokens/s':>10} {'ms/Schritt':>10} "
-        f"{'Speicher (GB)':>13} {'MFU':>6}  Fehler"
-    ]
-    for label, result in rows:
-        lines.append(
-            f"{label:<26} {number(result.tokens_per_second, 0):>10} "
-            f"{number(result.ms_per_step, 1):>10} "
-            f"{number(result.peak_memory_gb, 2):>13} {number(result.mfu, 3):>6}  "
-            f"{result.error or ''}"
-        )
-    return "\n".join(lines)
-
-
-def _run_variants(
-    model_config: dict[str, Any],
-    settings: dict[str, int],
-    variants: list[Variant],
-    device: torch.device,
-) -> list[BenchmarkResult]:
-    bench = Benchmark(model_config, device=device, **settings)
-    results = []
-    for variant in variants:
-        if variant.precision == "bf16" and not has_bf16(device):
-            results.append(
-                BenchmarkResult(
-                    variant.name,
-                    None,
-                    None,
-                    None,
-                    0,
-                    None,
-                    "übersprungen, die GPU kann bf16 nicht in Hardware",
-                )
-            )
-            continue
-        results.append(bench.run(variant))
-    return results
+def _run_case(
+    config: RunConfig,
+    env: Environment,
+    variant: Variant,
+    batch_size: int,
+    warmup: int,
+    steps: int,
+) -> dict[str, object]:
+    try:
+        metrics = _measure(config, env, variant, batch_size, warmup, steps)
+    except (torch.OutOfMemoryError, FloatingPointError) as error:
+        metrics = {
+            "tokens_per_second": None,
+            "ms_per_step": None,
+            "peak_memory_gib": None,
+            "mfu": None,
+            "error": f"{type(error).__name__}: {error}",
+        }
+    finally:
+        gc.collect()
+        if env.device.type == "cuda":
+            torch.cuda.empty_cache()
+    row = {"variant": variant.name, "batch_size": batch_size, **metrics}
+    print(row, flush=True)
+    return row
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        description="Lauf Nr. 1: Varianten aus Woche 5 und größte Batchgröße"
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
     parser.add_argument(
-        "--smoke",
-        action="store_true",
-        help="winziges Modell, Batchgrößen 2 und 4, compile mit eager",
+        "--batch-sizes", type=int, nargs="+", default=[8, 16, 32, 64, 128, 256, 512]
     )
+    parser.add_argument("--warmup", type=int, default=3)
+    parser.add_argument("--steps", type=int, default=10)
     args = parser.parse_args(argv)
-    env = Environment.detect(smoke_test=args.smoke)
+    if min(*args.batch_sizes, args.warmup, args.steps) < 1:
+        parser.error("batch sizes, warmup and steps must be positive")
 
-    if args.smoke:
-        variant_config, settings = SMOKE_CONFIG, SMOKE_SETTINGS
-        scan_config, scan_seq_len = SMOKE_CONFIG, SMOKE_SETTINGS["seq_len"]
-        batch_sizes, compile_backend = SMOKE_BATCH_SIZES, "eager"
-    else:
-        variant_config, settings = GPT2_SMALL_CONFIG, VARIANT_SETTINGS
-        scan_config = {**GPT2_SMALL_CONFIG, "context_length": SCAN_SEQ_LEN}
-        scan_seq_len, batch_sizes = SCAN_SEQ_LEN, SCAN_BATCH_SIZES
-        compile_backend = "inductor"
-    mixed: Precision = "bf16-mixed" if has_bf16(env.device) else "fp16-mixed"
-    variants = slide20_variants(mixed, compile_backend)
+    config = load_config(args.config)
+    env = Environment.detect(smoke_test=True)
+    if env.world_size != 1:
+        parser.error("run the benchmark with one process")
+    if env.device.type != "cuda" and (
+        config.train.fused_adamw or config.train.precision == "fp16-mixed"
+    ):
+        parser.error(
+            "this configuration needs CUDA; for CPU use configs/smoke-cpu.toml"
+        )
 
-    print(f"(a) Varianten von Folie 20, {settings}", flush=True)
-    variant_results = _run_variants(variant_config, settings, variants, env.device)
-    print(format_table("Variante", [(r.variant, r) for r in variant_results]))
-
-    print(f"\n(b) {variants[5].name}, {scan_seq_len} Tokens", flush=True)
-    scan_results = batch_scan(
-        scan_config,
-        scan_seq_len,
-        batch_sizes,
-        variants[5],
-        settings["warmup_steps"],
-        settings["measure_steps"],
-        env.device,
-        settings["seed"],
+    selected = Variant(
+        "configured", config.train.precision, config.train.compile_backend
     )
-    print(format_table("Batch", [(str(batch), r) for batch, r in scan_results]))
+    eager = replace(selected, name="configured-eager", compile_backend=None)
+    variants = [
+        Variant("fp32-eager", "fp32"),
+        replace(eager, name="configured-math", math_only=True),
+    ]
+    if eager.precision != "fp32":
+        variants.append(eager)
+    if selected.compile_backend is not None:
+        variants.append(selected)
+    results = [
+        _run_case(
+            config, env, variant, config.train.batch_size, args.warmup, args.steps
+        )
+        for variant in variants
+    ]
+    scan = []
+    for batch_size in sorted(set(args.batch_sizes)):
+        result = _run_case(config, env, selected, batch_size, args.warmup, args.steps)
+        scan.append(result)
+        if result["error"] is not None:
+            break
 
-    job_id = os.environ.get("SLURM_JOB_ID")
-    record = {
-        "job_id": job_id,
-        "environment": collect_info(env, check_internet=False),
-        "settings": {
-            "variants": {
-                "model_config": variant_config,
-                **settings,
-                "mixed": mixed,
-                "compile_backend": compile_backend,
-            },
-            "batch_scan": {
-                "model_config": scan_config,
-                "seq_len": scan_seq_len,
-                "batch_sizes": list(batch_sizes),
-                "variant": variants[5].name,
-                "warmup_steps": settings["warmup_steps"],
-                "measure_steps": settings["measure_steps"],
-                "seed": settings["seed"],
-            },
-        },
-        "variants": [asdict(result) for result in variant_results],
-        "batch_scan": [
-            {"batch_size": batch, **asdict(result)} for batch, result in scan_results
-        ],
-    }
     label = (env.gpu_name or "cpu").replace(" ", "-")
-    path = result_path(env.base_dir, getpass.getuser(), "benchmark", label, job_id)
-    write_result(path, record)
-    print(f"\nErgebnis: {path}")
+    path = result_path(
+        env.base_dir,
+        getpass.getuser(),
+        "benchmark",
+        label,
+        os.environ.get("SLURM_JOB_ID"),
+    )
+    write_result(
+        path,
+        {
+            "environment": env.describe(),
+            "config": config_dict(config),
+            "warmup_steps": args.warmup,
+            "measure_steps": args.steps,
+            "variants": results,
+            "batch_scan": scan,
+        },
+    )
+    print(f"Benchmark result: {path}")
 
 
 if __name__ == "__main__":

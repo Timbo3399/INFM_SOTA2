@@ -1,9 +1,4 @@
-"""GPT-2 aus den fertigen Bausteinen von PyTorch (Woche 5, Attention V2).
-
-Dieselbe Architektur wie ``GPTModel``, aber mit ``nn.LayerNorm``, ``nn.GELU`` und
-``F.scaled_dot_product_attention``. Letztere wählt selbst den schnellsten Kernel,
-ab der A100-Generation FlashAttention, und nutzt dabei die Tensor Cores.
-"""
+"""GPT-2 decoder with PyTorch scaled dot-product attention."""
 
 from typing import Any
 
@@ -81,30 +76,3 @@ class GPTModelV2(nn.Module):
         positions = torch.arange(in_idx.shape[1], device=in_idx.device)
         x = self.drop_emb(self.tok_emb(in_idx) + self.pos_emb(positions))
         return self.out_head(self.final_norm(self.trf_blocks(x)))
-
-
-def convert_v1_state_dict(state: dict[str, Tensor]) -> dict[str, Tensor]:
-    """Macht aus einem ``state_dict`` von ``GPTModel`` eines für ``GPTModelV2``.
-
-    Q, K und V werden zu ``qkv`` zusammengefügt, ``scale``/``shift`` heißen
-    ``weight``/``bias``, und die Masken fallen weg, weil V2 keine braucht.
-    """
-    converted: dict[str, Tensor] = {}
-    for key, value in state.items():
-        if key.endswith(".att.mask") or ".att.W_key." in key or ".att.W_value." in key:
-            continue
-        if ".att.W_query." in key:
-            prefix, _, suffix = key.partition(".att.W_query.")
-            parts = [
-                state[f"{prefix}.att.W_{name}.{suffix}"]
-                for name in ("query", "key", "value")
-            ]
-            converted[f"{prefix}.att.qkv.{suffix}"] = torch.cat(parts, dim=0)
-            continue
-        key = key.replace(".ff.layers.", ".ff.")
-        if key.endswith(".scale"):
-            key = key.removesuffix(".scale") + ".weight"
-        elif key.endswith(".shift"):
-            key = key.removesuffix(".shift") + ".bias"
-        converted[key] = value
-    return converted

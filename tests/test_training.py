@@ -113,6 +113,7 @@ class TrainTest(TestCase):
                 set(metrics),
                 {
                     "train/loss",
+                    "train/learning_rate",
                     "val/loss",
                     "epoch",
                     "tokens_seen",

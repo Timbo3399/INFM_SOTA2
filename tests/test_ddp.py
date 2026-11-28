@@ -8,10 +8,12 @@ Gesamt-Batchgröße in jedem Schritt dieselben Fenster verteilt.
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import torch
@@ -77,7 +79,11 @@ def worker(rank: int, root: str) -> None:
     folder = Path(root)
     rendezvous = (folder / "rendezvous").as_uri()
     dist.init_process_group(
-        "gloo", init_method=rendezvous, rank=rank, world_size=WORLD_SIZE
+        "gloo",
+        init_method=rendezvous,
+        rank=rank,
+        world_size=WORLD_SIZE,
+        timeout=timedelta(seconds=60),
     )
     try:
         train_once(folder / f"rank{rank}", folder / "data", rank, WORLD_SIZE)
@@ -102,13 +108,13 @@ def smoke_run(base: Path, data_dir: Path, rank: int, world_size: int) -> None:
         config,
         data=replace(config.data, max_chars={"train": 3000, "val": 600, "test": 600}),
         train=replace(config.train, epochs=1),
-        generation=replace(config.generation, samples=1, max_new_tokens=5),
     )
     with redirect_stdout(io.StringIO()):
         record = run(config, env, "tester", None, ROOT)
     (base / "returned.json").write_text(json.dumps(record), encoding="utf-8")
 
 
+@unittest.skipIf(os.name == "nt", "Gloo file rendezvous can hang on Windows")
 @unittest.skipUnless(dist.is_available() and dist.is_gloo_available(), "braucht Gloo")
 class DistributedDataParallelTest(unittest.TestCase):
     @classmethod

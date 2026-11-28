@@ -11,11 +11,10 @@ from unittest import TestCase, mock
 
 import torch
 
-from infm_sota2.cluster.config import RunConfig, load_config, with_grid
+from infm_sota2.cluster.config import RunConfig, load_config
 from infm_sota2.cluster.train import run
-from infm_sota2.model import GPTModel
 from infm_sota2.training import Trainer
-from tests.helpers import TINY_CONFIG, local_env, write_mini_book
+from tests.helpers import local_env, write_mini_book
 
 ROOT = Path(__file__).resolve().parent.parent
 SMOKE_CPU = load_config(ROOT / "configs" / "smoke-cpu.toml")
@@ -64,7 +63,6 @@ class TrainRunTest(TestCase):
         self.assertIsNone(record["error"])
         # deutlich besser als Raten über 50.257 Tokens
         self.assertLess(record["result"]["best_val_loss"], math.log(50257) - 1)
-        self.assertEqual(len(record["texts"]), 3)
         self.assertEqual(record["label"], "smoke-cpu-gpus1")
         self.assertRegex(record["environment"]["git_commit"], r"^[0-9a-f]{40}$")
 
@@ -75,7 +73,7 @@ class TrainRunTest(TestCase):
         message = str(caught.exception)
         self.assertIn(str(self.env.data_dir / "mini-book.txt"), message)
         self.assertIn("SOTA2_DATA_DIR", message)
-        self.assertIn("slurm/setup.sh", message)
+        self.assertIn("python -m infm_sota2.data.mini_book", message)
 
     def test_fp16_on_cpu_is_an_error(self):
         config = replace(
@@ -105,29 +103,6 @@ class TrainRunTest(TestCase):
         self.assertIsNone(files[0]["test_loss"])
         self.assertIsNone(files[0]["result"])
 
-    def test_pretrained_model_is_measured_too(self):
-        # Statt der OpenAI-Gewichte ein winziges Modell mit 1024 Tokens Kontext
-        self.env.data_dir.mkdir()
-        write_mini_book(self.env.data_dir)
-        tiny = GPTModel({**TINY_CONFIG, "vocab_size": 50257, "context_length": 1024})
-        config = replace(step2_config(SMOKE_CPU), evaluate_pretrained=True)
-
-        with (
-            mock.patch("infm_sota2.cluster.train.download_weights") as download,
-            mock.patch("infm_sota2.cluster.train.load_pretrained", return_value=tiny),
-        ):
-            record = self.run_quietly(config)
-
-        self.assertEqual(
-            download.call_args.args[2], self.env.data_dir / "gpt2-small-124M.pth"
-        )
-        pretrained = record["pretrained"]
-        self.assertEqual(len(pretrained["texts"]), 3)
-        self.assertAlmostEqual(
-            pretrained["perplexity"], math.exp(pretrained["test_loss"])
-        )
-        self.assertIsNone(record["error"])
-
     def test_smoke_run_with_bf16_and_compile(self):
         self.env.data_dir.mkdir()
         write_mini_book(self.env.data_dir)
@@ -139,7 +114,6 @@ class TrainRunTest(TestCase):
         self.assertTrue(val_losses)
         self.assertLess(val_losses[-1][1], val_losses[0][1])
         self.assertEqual(record["environment"]["world_size"], 1)
-        self.assertIsNone(record["mfu"])  # ohne bekannte GPU
 
     def test_out_of_memory_writes_error_record(self):
         self.env.data_dir.mkdir()
@@ -156,21 +130,3 @@ class TrainRunTest(TestCase):
         self.assertEqual(len(files), 1)
         self.assertIn("out of memory", files[0]["error"])
         self.assertIsNone(files[0]["result"])
-
-    def test_grid_run_uses_search_settings(self):
-        self.env.data_dir.mkdir()
-        write_mini_book(self.env.data_dir)
-        search = (
-            "\n[search]\nlearning_rates = [1e-3, 1e-2]\n"
-            "batch_sizes = [2, 4]\nepochs = 1\n"
-        )
-        path = self.base / "search.toml"
-        text = (ROOT / "configs" / "smoke-cpu.toml").read_text(encoding="utf-8")
-        path.write_text(text + search, encoding="utf-8")
-
-        record = self.run_quietly(with_grid(load_config(path), 1))
-
-        names = [p.name for p in (self.base / "results").rglob("*.json")]
-        self.assertEqual(names, ["smoke-cpu-lr0.001-bs4-gpus1-local.json"])
-        self.assertEqual(record["config"]["train"]["epochs"], 1)
-        self.assertEqual(record["config"]["train"]["batch_size"], 4)

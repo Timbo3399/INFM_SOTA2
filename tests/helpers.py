@@ -1,4 +1,4 @@
-"""Gemeinsame Test-Bausteine: ein winziges GPTModel, das auf der CPU schnell ist,
+"""Gemeinsame Test-Bausteine: ein winziges GPTModelV2, das auf der CPU schnell ist,
 das selbst geschriebene Mini-Buch aus dem Paket und eine lokale Umgebung."""
 
 from pathlib import Path
@@ -6,9 +6,9 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
-from infm_sota2 import GPTModel
 from infm_sota2.data.mini_book import MINI_BOOK, write_mini_book
 from infm_sota2.env import Environment
+from infm_sota2.model import GPTModelV2
 
 __all__ = [
     "MINI_BOOK",
@@ -30,9 +30,9 @@ TINY_CONFIG = {
 }
 
 
-def tiny_model(seed: int, **overrides: int | float | bool) -> GPTModel:
+def tiny_model(seed: int, **overrides: int | float | bool) -> GPTModelV2:
     torch.manual_seed(seed)
-    return GPTModel({**TINY_CONFIG, **overrides})
+    return GPTModelV2({**TINY_CONFIG, **overrides})
 
 
 def pattern_loader(n_windows: int, batch_size: int) -> DataLoader:

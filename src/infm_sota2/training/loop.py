@@ -12,8 +12,10 @@ from pathlib import Path
 from typing import Literal, get_args
 
 import torch
+import torch.distributed as dist
 import torch.nn.functional as F
 from torch import Tensor, nn
+from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.data import DataLoader, DistributedSampler
 
 TrainPrecision = Literal["fp32", "fp16-mixed", "bf16-mixed"]
@@ -83,6 +85,9 @@ def train(
     checkpoint_metadata: dict[str, object],
     log: Callable[[dict[str, float], int], None],
     eval_model: nn.Module,
+    *,
+    scheduler: ReduceLROnPlateau | None = None,
+    sync_validation: bool = False,
 ) -> TrainResult:
     """Trainiert ``epochs`` Epochen und prüft alle ``eval_every`` Schritte sowie am
     Ende jeder Epoche den Validierungs-Loss.
@@ -129,11 +134,19 @@ def train(
         rate = interval_tokens / (time.perf_counter() - interval_start)
         interval_rates.append(rate)
         val_loss = evaluate(eval_model, val_loader, device, eval_batches)
+        if scheduler is not None:
+            if sync_validation:
+                # All optimizers must make the same decision at this step.
+                shared_loss = torch.tensor(val_loss, dtype=torch.float64, device=device)
+                dist.broadcast(shared_loss, src=0)
+                val_loss = shared_loss.item()
+            scheduler.step(val_loss)
         val_losses.append((step, val_loss))
         log(
             {
                 "train/loss": running_loss / running_steps,
                 "val/loss": val_loss,
+                "train/learning_rate": float(optimizer.param_groups[0]["lr"]),
                 "epoch": epoch_progress,
                 "tokens_seen": tokens_seen,
                 "throughput/tokens_per_second": rate,

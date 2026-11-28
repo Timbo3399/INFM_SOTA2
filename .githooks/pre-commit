@@ -6,4 +6,4 @@ set -e
 uv run --locked ruff check
 uv run --locked ruff format --check
 uv run --locked pyright
-uv run --locked python -m unittest discover -s tests -p 'test*.py'
+OMP_NUM_THREADS=${OMP_NUM_THREADS:-1} uv run --locked python -m unittest discover -s tests -p 'test*.py'

@@ -1,20 +1,12 @@
-"""Einstellungen eines Laufs aus einer TOML-Datei in ``configs/``.
-
-Pflichteinstellungen stehen in der Datei. Fehlende und
-unbekannte Schlüssel, falsche Typen und unbekannte Werte brechen mit dem Namen des
-Schlüssels ab. Für die Suche wählt ``with_grid`` die Kombination aus Lernrate und
-Batchgröße zum Index des Job-Arrays.
-"""
+"""Read and validate TOML settings for GPT-2 training."""
 
 import tomllib
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, get_args
 
-from infm_sota2.model import GPT2_SMALL_CONFIG
 from infm_sota2.training import TrainPrecision
-
-MODEL_CLASSES = ("GPTModel", "GPTModelV2")
+from infm_sota2.training.trainer import PlateauSettings
 
 
 @dataclass(frozen=True)
@@ -40,22 +32,7 @@ class TrainSettings:
     precision: TrainPrecision
     compile_backend: str | None  # in TOML "none": nicht kompilieren
     fused_adamw: bool
-
-
-@dataclass(frozen=True)
-class GenerationSettings:
-    prompt: str
-    samples: int
-    max_new_tokens: int
-    temperature: float
-    top_k: int
-
-
-@dataclass(frozen=True)
-class SearchSettings:
-    learning_rates: tuple[float, ...]
-    batch_sizes: tuple[int, ...]
-    epochs: int
+    lr_plateau: PlateauSettings | None = None
 
 
 @dataclass(frozen=True)
@@ -63,15 +40,11 @@ class RunConfig:
     name: str
     group: str
     seed: int
-    model_class: str
-    evaluate_pretrained: bool
     save_checkpoint: bool
     report: bool
     data: DataSettings
-    model: dict[str, int | float | bool]  # dieselben Schlüssel wie GPT2_SMALL_CONFIG
+    model: dict[str, int | float | bool]
     train: TrainSettings
-    generation: GenerationSettings
-    search: SearchSettings | None
 
 
 _TOP = {
@@ -86,7 +59,6 @@ _TOP = {
     "model": dict,
     "train": dict,
     "generation": dict,
-    "search": dict,
 }
 _DATA = {
     "file": str,
@@ -99,7 +71,15 @@ _DATA = {
     "max_chars": dict,
 }
 _MAX_CHARS = {"train": int, "val": int, "test": int}
-_MODEL = {key: type(value) for key, value in GPT2_SMALL_CONFIG.items()}
+_MODEL = {
+    "vocab_size": int,
+    "context_length": int,
+    "emb_dim": int,
+    "n_heads": int,
+    "n_layers": int,
+    "drop_rate": float,
+    "qkv_bias": bool,
+}
 _TRAIN = {
     "batch_size": int,
     "learning_rate": float,
@@ -110,21 +90,18 @@ _TRAIN = {
     "precision": str,
     "compile_backend": str,
     "fused_adamw": bool,
+    "lr_plateau": dict,
 }
-_GENERATION = {
-    "prompt": str,
-    "samples": int,
-    "max_new_tokens": int,
-    "temperature": float,
-    "top_k": int,
-}
-_SEARCH = {"learning_rates": list, "batch_sizes": list, "epochs": int}
+_LR_PLATEAU = {"factor": float, "patience": int, "min_lr": float}
 
 
 def load_config(path: Path) -> RunConfig:
     with path.open("rb") as file:
         raw = tomllib.load(file)
-    top = _table(raw, "", _TOP, optional={"search"})
+    # Accept keys still present in the existing training TOMLs.
+    top = _table(
+        raw, "", _TOP, optional={"model_class", "evaluate_pretrained", "generation"}
+    )
     # TOML has no null: omit optional keys to use their None defaults.
     data = _table(
         top["data"],
@@ -136,10 +113,25 @@ def load_config(path: Path) -> RunConfig:
     if max_chars is not None:
         max_chars = _table(max_chars, "data.max_chars.", _MAX_CHARS)
     model = _table(top["model"], "model.", _MODEL)
-    train = _table(top["train"], "train.", _TRAIN)
-    generation = _table(top["generation"], "generation.", _GENERATION)
+    train = _table(top["train"], "train.", _TRAIN, optional={"lr_plateau"})
+    if "lr_plateau" in train:
+        plateau = _table(
+            train["lr_plateau"],
+            "train.lr_plateau.",
+            _LR_PLATEAU,
+            optional=set(_LR_PLATEAU),
+        )
+        settings = PlateauSettings(**plateau)
+        if settings.min_lr > train["learning_rate"]:
+            raise ValueError(
+                "train.lr_plateau.min_lr must be <= the initial learning rate"
+            )
+        train["lr_plateau"] = settings
+    if top.get("model_class", "GPTModelV2") != "GPTModelV2":
+        raise ValueError("Only GPTModelV2 is supported")
+    if top.get("evaluate_pretrained", False):
+        raise ValueError("Pretrained evaluation is no longer supported")
 
-    _one_of("model_class", top["model_class"], MODEL_CLASSES)
     _one_of("train.precision", train["precision"], get_args(TrainPrecision))
     if train["compile_backend"] == "none":
         train["compile_backend"] = None
@@ -149,54 +141,16 @@ def load_config(path: Path) -> RunConfig:
             f"model.context_length {model['context_length']}"
         )
 
-    search = None
-    if "search" in top:
-        values = _table(top["search"], "search.", _SEARCH)
-        search = SearchSettings(
-            learning_rates=_numbers("search.learning_rates", values["learning_rates"]),
-            batch_sizes=_integers("search.batch_sizes", values["batch_sizes"]),
-            epochs=values["epochs"],
-        )
     return RunConfig(
         name=top["name"],
         group=top["group"],
         seed=top["seed"],
-        model_class=top["model_class"],
-        evaluate_pretrained=top["evaluate_pretrained"],
         save_checkpoint=top["save_checkpoint"],
         report=top["report"],
         data=DataSettings(**data, max_chars=max_chars),
         model=model,
         train=TrainSettings(**train),
-        generation=GenerationSettings(**generation),
-        search=search,
     )
-
-
-def with_grid(config: RunConfig, index: int) -> RunConfig:
-    """Kombination Nr. ``index`` der Suche, zeilenweise über die Lernraten.
-
-    Index 0 bis ``len(batch_sizes) - 1`` hat die erste Lernrate, dann die zweite.
-    """
-    if config.search is None:
-        raise ValueError(f"{config.name}: a grid index needs a [search] table")
-    learning_rates, batch_sizes = (
-        config.search.learning_rates,
-        config.search.batch_sizes,
-    )
-    size = len(learning_rates) * len(batch_sizes)
-    if not 0 <= index < size:
-        raise ValueError(f"grid index {index} is outside 0..{size - 1}")
-    learning_rate = learning_rates[index // len(batch_sizes)]
-    batch_size = batch_sizes[index % len(batch_sizes)]
-    train = replace(
-        config.train,
-        learning_rate=learning_rate,
-        batch_size=batch_size,
-        epochs=config.search.epochs,
-    )
-    name = f"{config.name}-lr{learning_rate:g}-bs{batch_size}"
-    return replace(config, name=name, train=train)
 
 
 def run_label(config: RunConfig, world_size: int) -> str:
@@ -237,18 +191,6 @@ def _typed(name: str, value: object, expected: type) -> Any:
     if not isinstance(value, expected):
         raise ValueError(f"{name} must be {expected.__name__}, got {value!r}")
     return value
-
-
-def _numbers(name: str, values: list[object]) -> tuple[float, ...]:
-    if not values:
-        raise ValueError(f"{name} must not be empty")
-    return tuple(_typed(f"{name}[{i}]", v, float) for i, v in enumerate(values))
-
-
-def _integers(name: str, values: list[object]) -> tuple[int, ...]:
-    if not values:
-        raise ValueError(f"{name} must not be empty")
-    return tuple(_typed(f"{name}[{i}]", v, int) for i, v in enumerate(values))
 
 
 def _one_of(name: str, value: str, allowed: tuple[str, ...]) -> None:
