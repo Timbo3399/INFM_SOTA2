@@ -86,6 +86,7 @@ class TrainTest(TestCase):
             "device": CPU,
             "epochs": 1,
             "eval_every": 2,
+            "log_every": 0,
             "grad_clip": 1.0,
             "precision": "fp32",
             "checkpoint_path": None,
@@ -123,6 +124,31 @@ class TrainTest(TestCase):
         self.assertEqual(self.logs[-1][0]["epoch"], 1.0)
         self.assertEqual(result.steps, 4)
         self.assertEqual(result.tokens_seen, 16 * 8)
+
+    def test_logs_train_loss_between_validations(self):
+        self.run_train(tiny_model(seed=123), eval_every=4, log_every=2)
+
+        # 16 Fenster / Batch 4 = 4 Schritte: Log bei 2, Prüfung bei 4
+        self.assertEqual([step for _, step in self.logs], [2, 4])
+        self.assertEqual(
+            set(self.logs[0][0]),
+            {
+                "train/loss",
+                "epoch",
+                "tokens_seen",
+                "throughput/tokens_per_second",
+            },
+        )
+        self.assertIn("val/loss", self.logs[1][0])
+
+    def test_log_step_is_not_logged_twice(self):
+        self.run_train(tiny_model(seed=123), eval_every=2, log_every=2)
+
+        self.assertEqual([step for _, step in self.logs], [2, 4])
+
+    def test_negative_log_every_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "log_every"):
+            self.run_train(tiny_model(seed=123), log_every=-1)
 
     def test_evaluates_at_end_of_epoch(self):
         self.run_train(tiny_model(seed=123), epochs=2, eval_every=3)

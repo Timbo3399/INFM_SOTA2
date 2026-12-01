@@ -175,6 +175,10 @@ Ein Lauf ist erfolgreich, wenn:
 - in der JSON-Datei `error` `null` ist,
 - `test_loss` und `perplexity` endlich sind.
 
+Im W&B-Dashboard erscheint `train/loss` mit `log_every = 250` alle 250 Schritte,
+`val/loss` weiterhin nur bei jeder Prüfung (`eval_every`). Ohne `log_every` gibt es
+nur die Punkte der Prüfungen.
+
 Mit `evaluate_pretrained = true` enthält die JSON-Datei zusätzlich den Schlüssel
 `pretrained` mit Test-Loss und Texten von GPT-2 **vor** dem Fine-Tuning. So lässt
 sich der Unterschied direkt vergleichen.
@@ -193,6 +197,7 @@ Alles steht in der TOML-Datei. Die wichtigsten Schalter:
 | `train.learning_rate` | Beim Fine-Tuning kleiner als beim Zufallsstart |
 | `train.epochs` | Mehr Epochen, wenn der Loss noch fällt |
 | `train.eval_every` | Größer stellen, wenn die Validierung zu lange dauert |
+| `train.log_every` | Zug-Loss alle N Schritte loggen, `0` heißt nur bei der Prüfung |
 | `train.precision` | Auf der L40S `bf16-mixed` |
 | `train.compile_backend` | `inductor` für den echten Lauf, `none` zum Debuggen |
 

@@ -280,6 +280,7 @@ def fit(
         env.device,
         epochs=settings.epochs,
         eval_every=settings.eval_every,
+        log_every=settings.log_every,
         grad_clip=settings.grad_clip,
         precision=settings.precision,
         checkpoint_path=checkpoint_path,

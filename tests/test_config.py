@@ -127,6 +127,21 @@ class LoadConfigTest(ConfigTestCase):
 
         self.assertIsNone(self.load(text).train.compile_backend)
 
+    # Der Log-Schlüssel ist optional, ohne ihn loggt ein Lauf nur bei der Prüfung.
+    def test_log_every_defaults_to_zero(self):
+        self.assertEqual(self.load(SMOKE_CPU).train.log_every, 0)
+
+    def test_log_every_can_be_set(self):
+        text = self.changed("eval_every = 5\n", "eval_every = 5\nlog_every = 250\n")
+
+        self.assertEqual(self.load(text).train.log_every, 250)
+
+    def test_negative_log_every_is_an_error(self):
+        text = self.changed("eval_every = 5\n", "eval_every = 5\nlog_every = -1\n")
+
+        with self.assertRaisesRegex(ValueError, "log_every"):
+            self.load(text)
+
     def test_max_chars_table_is_optional(self):
         table = "\n[data.max_chars]\ntrain = 300\nval = 60\ntest = 60\n"
         text = self.changed("seq_len = 32\n", "seq_len = 32\n" + table)
