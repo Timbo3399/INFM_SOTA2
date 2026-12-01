@@ -124,9 +124,24 @@ def run(
             del pretrained
             record["pretrained"] = _report_entry(report, PRETRAINED)
 
-        model = build_model(
-            MODEL_CLASSES[config.model_class], config.model, config.seed, env.device
-        )
+        model_cls = MODEL_CLASSES[config.model_class]
+        if config.start_from_pretrained:
+            # Warmstart: GPT-2-Gewichte laden statt zufällig initialisieren.
+            if context_length != GPT2_SMALL_CONFIG["context_length"]:
+                raise ValueError(
+                    "start_from_pretrained needs model.context_length "
+                    f"{GPT2_SMALL_CONFIG['context_length']}, got {context_length}"
+                )
+            # Seed wie build_model, damit Dropout reproduzierbar bleibt.
+            torch.manual_seed(config.seed)
+            weights = download_weights(
+                GPT2_SMALL_WEIGHTS_URL,
+                GPT2_SMALL_WEIGHTS_SHA256,
+                env.data_dir / PRETRAINED_FILE,
+            )
+            model = load_pretrained(model_cls, config.model, weights, env.device)
+        else:
+            model = build_model(model_cls, config.model, config.seed, env.device)
         if env.device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(env.device)
         start = time.perf_counter()

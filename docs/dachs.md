@@ -125,7 +125,20 @@ uv pip install --python .venv/bin/python pyarrow
 uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk --repo-type dataset --include "data/all/*" --local-dir data/smoltalk
 ```
 
-Danach genügt `sbatch slurm/train_instruct.sbatch`. Ohne weitere Angaben trainiert der Job mit `configs/smoltalk-small.toml` auf den ersten 50000 Beispielen. Mehr Beispiele oder eine andere Konfiguration übergibt man hinter dem Skript, etwa `sbatch slurm/train_instruct.sbatch --limit 100000` oder `sbatch slurm/train_instruct.sbatch --config configs/eigene.toml`. Die volle SmolTalk-Menge sind `sbatch slurm/train_instruct.sbatch --config configs/smoltalk-small.toml` ohne `--limit`, dann reicht die Zeitvorgabe im Skript womöglich nicht. Fehlt PyArrow oder der Datensatz, bricht der Job vor dem Training ab und nennt die Befehle oben.
+Für echtes Fine-Tuning zusätzlich die GPT-2-Gewichte laden. `.venv/bin/python` statt `uv run`, damit uv nicht synchronisiert und PyArrow entfernt:
+
+```bash
+.venv/bin/python -c "from pathlib import Path; from infm_sota2.model import GPT2_SMALL_WEIGHTS_SHA256, GPT2_SMALL_WEIGHTS_URL, download_weights; download_weights(GPT2_SMALL_WEIGHTS_URL, GPT2_SMALL_WEIGHTS_SHA256, Path('data/gpt2-small-124M.pth'))"
+```
+
+Danach genügt `sbatch slurm/train_instruct.sbatch`. Ohne weitere Angaben trainiert der Job mit `configs/smoltalk-small.toml` auf den ersten 50000 Beispielen, allerdings mit Zufallsgewichten. Ab GPT-2 Small:
+
+```bash
+WANDB_MODE=offline sbatch --time=04:00:00 slurm/train_instruct.sbatch \
+  --config configs/smoltalk-small-pretrained.toml --limit 50000
+```
+
+Mehr Beispiele oder eine andere Konfiguration übergibt man hinter dem Skript, etwa `sbatch slurm/train_instruct.sbatch --limit 100000`. Fehlt PyArrow, SmolTalk oder beim Warmstart die GPT-2-Gewichte, bricht der Job vor dem Training ab und nennt die Befehle oben. Der komplette Ablauf von der Einrichtung bis zur Auswertung steht in [instruct-tuning.md](instruct-tuning.md).
 
 ### Daten in einem anderen Ordner
 
@@ -199,6 +212,7 @@ Abgeschickt wird immer aus dem eigenen Klon, weil die Jobs dort Code, `.venv` un
 | GPT-2 Medium | `sbatch --nodes=2 slurm/train.sbatch --config configs/lotr-medium.toml` | Nr. 7 |
 | GPT-2 Large, optional | `sbatch --nodes=2 slurm/train.sbatch --config configs/lotr-large.toml` | Nr. 8 |
 | Instruction-Tuning mit SmolTalk | `sbatch slurm/train_instruct.sbatch` | |
+| Instruction-Tuning ab GPT-2 Small | `sbatch slurm/train_instruct.sbatch --config configs/smoltalk-small-pretrained.toml --limit 50000` | |
 
 Der Smoke-Lauf braucht nur das Mini-Buch und dauert wenige Minuten. Er ist bestanden, wenn der Job ohne Fehler endet, der Validierungs-Loss sinkt und eine JSON-Datei unter `results/` liegt. Nach jeder Änderung an einem Jobskript läuft er zuerst.
 

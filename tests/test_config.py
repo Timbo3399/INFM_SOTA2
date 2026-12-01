@@ -60,6 +60,17 @@ class LoadConfigTest(ConfigTestCase):
         self.assertEqual(config.group, "week6-instruct")
         self.assertEqual(config.data.seq_len, 256)
 
+    # Der Warmstart-Schlüssel ist optional, bestehende Läufe bleiben beim Zufallsstart.
+    def test_start_from_pretrained_defaults_to_false(self):
+        self.assertFalse(load_config(CONFIGS / "smoke-cpu.toml").start_from_pretrained)
+
+    def test_smoltalk_pretrained_config_starts_from_gpt2(self):
+        config = load_config(CONFIGS / "smoltalk-small-pretrained.toml")
+
+        self.assertTrue(config.start_from_pretrained)
+        self.assertEqual(config.model["context_length"], 1024)
+        self.assertEqual(config.data.seq_len, 512)
+
     def test_model_configs_match_constants(self):
         for file, expected in {
             "lotr-medium.toml": GPT2_MEDIUM_CONFIG,

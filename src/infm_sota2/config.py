@@ -63,6 +63,7 @@ class RunConfig:
     seed: int
     model_class: str
     evaluate_pretrained: bool
+    start_from_pretrained: bool
     save_checkpoint: bool
     report: bool
     data: DataSettings
@@ -78,6 +79,7 @@ _TOP = {
     "seed": int,
     "model_class": str,
     "evaluate_pretrained": bool,
+    "start_from_pretrained": bool,
     "save_checkpoint": bool,
     "report": bool,
     "data": dict,
@@ -122,7 +124,8 @@ _SEARCH = {"learning_rates": list, "batch_sizes": list, "epochs": int}
 def load_config(path: Path) -> RunConfig:
     with path.open("rb") as file:
         raw = tomllib.load(file)
-    top = _table(raw, "", _TOP, optional={"search"})
+    # Optional, damit bestehende Configs ohne den Warmstart-Schlüssel weiterladen.
+    top = _table(raw, "", _TOP, optional={"search", "start_from_pretrained"})
     data = _table(top["data"], "data.", _DATA, optional={"max_chars"})
     max_chars = data.pop("max_chars", None)
     if max_chars is not None:
@@ -155,6 +158,7 @@ def load_config(path: Path) -> RunConfig:
         seed=top["seed"],
         model_class=top["model_class"],
         evaluate_pretrained=top["evaluate_pretrained"],
+        start_from_pretrained=top.get("start_from_pretrained", False),
         save_checkpoint=top["save_checkpoint"],
         report=top["report"],
         data=DataSettings(**data, max_chars=max_chars),

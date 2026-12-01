@@ -55,17 +55,23 @@ uv run python scripts/train_instruct.py --config configs/smoke-cpu.toml --mini -
 # SmolTalk als Parquet unter data/smoltalk/data/all/ (train-* und test-*)
 uv run --with pyarrow python scripts/train_instruct.py \
   --config configs/smoltalk-small.toml --data smoltalk/data/all --limit 50000
+
+# Fine-Tuning ab GPT-2 Small statt Zufallsstart
+uv run --with pyarrow python scripts/train_instruct.py \
+  --config configs/smoltalk-small-pretrained.toml --limit 50000
 ```
 
 Einmalig laden: `uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk --repo-type dataset --include "data/all/*" --local-dir data/smoltalk`. Auf dem Cluster gehört PyArrow zusätzlich in die `.venv`: `uv pip install --python .venv/bin/python pyarrow`. `uv sync` entfernt es wieder, dann den Befehl erneut ausführen.
 
-Auf dem Cluster schickt `sbatch slurm/train_instruct.sbatch` den Lauf mit `configs/smoltalk-small.toml` und den ersten 50000 Beispielen ab. Argumente dahinter gehen an das Skript, etwa `--limit 100000`; ein eigenes `--config` ersetzt die Voreinstellung. Vor `torchrun` prüft `--check` Datenquelle und PyArrow.
+Auf dem Cluster schickt `sbatch slurm/train_instruct.sbatch` den Lauf mit `configs/smoltalk-small.toml` und den ersten 50000 Beispielen ab. Argumente dahinter gehen an das Skript, etwa `--limit 100000`; ein eigenes `--config` ersetzt die Voreinstellung. Vor `torchrun` prüft `--check` Datenquelle, PyArrow und beim Warmstart die GPT-2-Gewichte.
+
+`start_from_pretrained = true` in einer TOML lädt `data/gpt2-small-124M.pth` statt neuer Zufallsgewichte. Dafür muss `model.context_length` bei `1024` bleiben, weil die Positionsgewichte von GPT-2 sonst nicht exakt passen. Den kompletten Ablauf von der Einrichtung bis zum Lauf beschreibt [instruct-tuning.md](instruct-tuning.md).
 
 `--data` ist relativ zu `data/` oder absolut. Ohne `--data` gilt `data.file` aus der Konfiguration. Nur Antworten und ihre EOS-Tokens tragen zum Loss bei, Prompt und Padding sind `-100`.
 
 ## Etwas ändern
 
-- **Ein neuer Lauf** ist eine neue TOML-Datei in `configs/`. Am einfachsten kopiert man eine ähnliche und ändert die Werte. Jede Einstellung steht in der Datei, Defaults gibt es nicht.
+- **Ein neuer Lauf** ist eine neue TOML-Datei in `configs/`. Am einfachsten kopiert man eine ähnliche und ändert die Werte. Jede Einstellung steht in der Datei; nur optionale Schlüssel wie `start_from_pretrained` haben einen Default.
 - **Eine neue Einstellung** braucht ein Feld in der passenden Datenklasse in `config.py`, einen Eintrag in der Schlüsseltabelle darunter, den Schlüssel in jeder Datei in `configs/` und einen Test in `tests/test_config.py`.
 - **Tests** liegen in `tests/test_<modul>.py`. `tests/helpers.py` hat ein winziges Modell, das Mini-Buch und eine Umgebung auf der CPU.
 - **Vor dem Commit** laufen die Checks aus der [README](../README.md#checks). Nach Änderungen an `config.py`, `results.py` oder `train.py` gehört das Notebook im Smoke-Test dazu:

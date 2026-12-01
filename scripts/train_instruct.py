@@ -11,6 +11,8 @@ Beispiele::
         --config configs/smoke-cpu.toml --mini --seq-len 32
     uv run --with pyarrow python scripts/train_instruct.py \
         --config configs/smoltalk-small.toml --data smoltalk/data/all --limit 50000
+    uv run --with pyarrow python scripts/train_instruct.py \
+        --config configs/smoltalk-small-pretrained.toml --limit 50000
 """
 
 import argparse
@@ -22,7 +24,7 @@ from pathlib import Path
 from infm_sota2.config import RunConfig, load_config
 from infm_sota2.env import Environment, destroy_distributed, init_distributed
 from infm_sota2.instruct import InstructSplits, check_source, write_mini_smoltalk
-from infm_sota2.train import REPO_DIR, run
+from infm_sota2.train import PRETRAINED_FILE, REPO_DIR, run
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -73,6 +75,14 @@ def main(argv: list[str] | None = None) -> None:
         )
     if args.check:
         train_files, test_files = check_source(path)
+        if config.start_from_pretrained:
+            # Der Slurm-Job soll fehlende GPT-2-Gewichte vor torchrun melden.
+            weights = env.data_dir / PRETRAINED_FILE
+            if not weights.is_file():
+                raise FileNotFoundError(
+                    f"{weights} not found. Download it on the login node with "
+                    "`slurm/setup.sh` or see docs/instruct-tuning.md."
+                )
         print(f"ok: {path} ({train_files} train, {test_files} test)")
         return
 

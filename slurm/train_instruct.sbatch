@@ -49,6 +49,7 @@ Prüfung fehlgeschlagen. Auf dem Login-Knoten im eigenen Klon:
   uv pip install --python .venv/bin/python pyarrow  # nach jedem uv sync erneut
   uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk --repo-type dataset --include "data/all/*" --local-dir data/smoltalk
 
+Für den Warmstart zusätzlich data/gpt2-small-124M.pth laden, siehe docs/instruct-tuning.md.
 Danach erneut abschicken: sbatch slurm/train_instruct.sbatch
 EOF
   exit 1
