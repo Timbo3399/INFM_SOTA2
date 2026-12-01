@@ -5,6 +5,8 @@ instruction-getunten GPT-2 Small auf dem Cluster, inklusive W&B, Auswertung und
 den Stolperfallen, die wir schon hatten. Sie ergänzt [code.md](code.md) und
 [dachs.md](dachs.md); dort stehen die allgemeinen Befehle und die Slurm-Umgebung.
 
+Wer nur schnell starten will, liest [instruct-quickstart.md](instruct-quickstart.md).
+
 ## Kurzfassung
 
 ```bash

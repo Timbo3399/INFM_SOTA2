@@ -118,6 +118,8 @@ uv run wandb sync wandb/offline-run-*
 
 ### SmolTalk für Instruction-Tuning
 
+Die Kurzfassung zum Loslegen steht in [instruct-quickstart.md](instruct-quickstart.md), der komplette Ablauf in [instruct-tuning.md](instruct-tuning.md).
+
 Das Instruction-Tuning braucht PyArrow und den Datensatz SmolTalk, beides auf dem Login-Knoten im eigenen Klon. `uv sync` entfernt PyArrow wieder, dann den ersten Befehl erneut ausführen:
 
 ```bash
