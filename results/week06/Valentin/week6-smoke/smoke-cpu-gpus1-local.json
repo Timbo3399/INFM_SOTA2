@@ -1,0 +1,134 @@
+{
+  "user": "Valentin",
+  "label": "smoke-cpu-gpus1",
+  "group": "week6-smoke",
+  "config": {
+    "name": "smoke-cpu",
+    "group": "week6-smoke",
+    "seed": 123,
+    "model_class": "GPTModelV2",
+    "evaluate_pretrained": false,
+    "save_checkpoint": true,
+    "report": true,
+    "data": {
+      "file": "mini-book.txt",
+      "start_line": "PROLOGUE",
+      "end_line": "APPENDIX A",
+      "book_title": "THE BOOK OF TESTS",
+      "train_ratio": 0.8,
+      "val_ratio": 0.1,
+      "seq_len": 32,
+      "max_chars": null
+    },
+    "model": {
+      "vocab_size": 50257,
+      "context_length": 32,
+      "emb_dim": 32,
+      "n_heads": 2,
+      "n_layers": 2,
+      "drop_rate": 0.1,
+      "qkv_bias": true
+    },
+    "train": {
+      "batch_size": 4,
+      "learning_rate": 0.01,
+      "epochs": 2,
+      "weight_decay": 0.1,
+      "grad_clip": 1.0,
+      "eval_every": 5,
+      "precision": "bf16-mixed",
+      "compile_backend": "eager",
+      "fused_adamw": false
+    },
+    "generation": {
+      "prompt": "Sentence number",
+      "samples": 3,
+      "max_new_tokens": 40,
+      "temperature": 0.8,
+      "top_k": 40
+    },
+    "search": null
+  },
+  "environment": {
+    "host": "LAPTOP-VALENTIN",
+    "slurm_job_id": null,
+    "torch": "2.14.1+cpu",
+    "cuda_runtime": null,
+    "cuda_available": false,
+    "gpu": null,
+    "compute_capability": null,
+    "driver": null,
+    "bf16_supported": null,
+    "flash_attention": null,
+    "nccl": null,
+    "c_compiler": null,
+    "internet": null,
+    "tiktoken_cache": null,
+    "data_dir": "C:\\Users\\Valentin\\Projects\\sota2\\data",
+    "data_files": [
+      "mini-book.txt"
+    ],
+    "job_id": null,
+    "nodelist": null,
+    "world_size": 1,
+    "git_commit": "4516e4e10a239af7c8708a144d2ee23136d1d6f3"
+  },
+  "result": {
+    "best_val_loss": 1.1509051322937012,
+    "best_step": 32,
+    "steps": 32,
+    "tokens_seen": 4096,
+    "tokens_per_second": 66.11670993970192,
+    "val_losses": [
+      [
+        5,
+        7.997371673583984
+      ],
+      [
+        10,
+        5.22120213508606
+      ],
+      [
+        15,
+        2.7047975063323975
+      ],
+      [
+        16,
+        2.3667471408843994
+      ],
+      [
+        20,
+        1.601339340209961
+      ],
+      [
+        25,
+        1.246453881263733
+      ],
+      [
+        30,
+        1.1594098806381226
+      ],
+      [
+        32,
+        1.1509051322937012
+      ]
+    ]
+  },
+  "mfu": null,
+  "test_loss": 1.11949736731393,
+  "perplexity": 3.063314094479327,
+  "texts": [
+    "Sentence number tells a short story about tests.\nSentence number 70 tells a short story about tests.\nSentence number number tells a short story about tests.\n\n\nSentence number about tests.",
+    "Sentence number number number tells a short story about tests.\n\nSentence numberence number number tells a short story about tests.\n\n\nSentence number numberence number tells a short story about tests.",
+    "Sentence number number number tells a short story about tests.\n\nSentence number tells a short story about tests.\nSentence number tells a short story about tests numberence number numberence tells a short story"
+  ],
+  "copied": [
+    "tells a short story about tests sentence number 70 tells a short story about tests sentence number",
+    "tells a short story about tests sentence number",
+    "tells a short story about tests sentence number"
+  ],
+  "pretrained": null,
+  "peak_memory_gb": null,
+  "fit_seconds": 63.8264239000855,
+  "error": null
+}

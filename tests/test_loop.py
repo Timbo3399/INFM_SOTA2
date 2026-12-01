@@ -5,7 +5,7 @@ from unittest import TestCase
 
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, DistributedSampler
+from torch.utils.data import DataLoader, DistributedSampler, TensorDataset
 
 from infm_sota2.loop import (
     batch_loss,
@@ -55,6 +55,18 @@ class EvaluateTest(TestCase):
         evaluate(model, pattern_loader(4, 4), CPU)
 
         self.assertTrue(model.training)
+
+    def test_evaluate_ignores_masked_targets(self):
+        model = tiny_model(seed=123)
+        inputs = torch.tensor([[0, 1, 2, 3], [4, 5, 6, 7]])
+        targets = torch.tensor([[1, 2, -100, -100], [5, 6, 7, 8]])
+        loader = DataLoader(TensorDataset(inputs, targets), batch_size=1)
+
+        loss = evaluate(model, loader, CPU)
+
+        with torch.no_grad():
+            expected = batch_loss(model.eval(), inputs, targets).item()
+        self.assertAlmostEqual(loss, expected, places=5)
 
 
 class TrainTest(TestCase):

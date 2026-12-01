@@ -53,6 +53,13 @@ class LoadConfigTest(ConfigTestCase):
             with self.subTest(config=path.name):
                 load_config(path)
 
+    def test_smoltalk_config_points_to_parquet_folder(self):
+        config = load_config(CONFIGS / "smoltalk-small.toml")
+
+        self.assertEqual(config.data.file, "smoltalk/data/all")
+        self.assertEqual(config.group, "week6-instruct")
+        self.assertEqual(config.data.seq_len, 256)
+
     def test_model_configs_match_constants(self):
         for file, expected in {
             "lotr-medium.toml": GPT2_MEDIUM_CONFIG,

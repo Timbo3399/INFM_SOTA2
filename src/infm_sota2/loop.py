@@ -26,25 +26,32 @@ _AUTOCAST_DTYPE = {
 
 
 def batch_loss(model: nn.Module, inputs: Tensor, targets: Tensor) -> Tensor:
-    """Mittlere Cross-Entropy über alle Positionen, in float32 berechnet."""
+    """Mittlere Cross-Entropy über alle Ziele außer ``-100``, in float32."""
     logits = model(inputs)  # (batch, tokens, vocab)
-    return F.cross_entropy(logits.flatten(0, 1).float(), targets.flatten())
+    # -100 markiert Prompt und Padding; Cross-Entropy ignoriert diese Ziele.
+    return F.cross_entropy(
+        logits.flatten(0, 1).float(), targets.flatten(), ignore_index=-100
+    )
 
 
 def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> float:
-    """Mittlerer Loss pro Token über alle Batches von ``loader``."""
+    """Mittlerer Loss pro trainiertem Token über alle Batches von ``loader``."""
     was_training = model.training
     model.eval()
     total_loss = 0.0
     total_tokens = 0
     with torch.no_grad():
         for inputs, targets in loader:
+            # -100 zählt nicht als Token, sonst wäre der Validierungs-Loss zu klein.
+            valid = int((targets != -100).sum().item())
+            if valid == 0:
+                continue
             loss = batch_loss(model, inputs.to(device), targets.to(device))
-            total_loss += loss.item() * targets.numel()
-            total_tokens += targets.numel()
+            total_loss += loss.item() * valid
+            total_tokens += valid
     model.train(was_training)
     if total_tokens == 0:
-        raise ValueError("Loader yielded no batches")
+        raise ValueError("Loader yielded no trainable targets")
     return total_loss / total_tokens
 
 

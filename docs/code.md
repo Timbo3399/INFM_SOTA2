@@ -12,6 +12,7 @@ In der Reihenfolge, in der ein Lauf sie braucht:
 | `config.py` | liest eine TOML-Datei aus `configs/` und prüft jeden Schlüssel |
 | `env.py` | Arbeitsordner, Gerät, Rang unter `torchrun`, W&B-Modus und die Prozessgruppe für DDP |
 | `data.py` | bereinigt den Buchtext, teilt ihn in Training, Validierung und Test und baut Token-Fenster und Loader, dazu das Mini-Buch für Smoke-Läufe |
+| `instruct.py` | liest SmolTalk (`messages` als JSONL oder Parquet), maskiert den Prompt und padet Antworten dynamisch für Instruction-Tuning |
 | `model.py` | `GPTModel` mit eigenen Bausteinen, `GPTModelV2` aus den Bausteinen von PyTorch, die GPT-2-Konfigurationen und die OpenAI-Gewichte |
 | `loop.py` | die Trainingsschleife `train`, dazu `evaluate` und die Checkpoints |
 | `report.py` | Test-Loss, Perplexity, erzeugte Texte und wie viel davon wörtlich aus dem Trainingstext stammt |
@@ -44,6 +45,23 @@ Unter `torchrun` trainieren alle Prozesse mit. Nur Rang 0 loggt nach W&B, schrei
 | `python -m infm_sota2 mini-book <ordner>` | schreibt das Mini-Buch für den Smoke-Lauf |
 
 Lokal stellt man `uv run` davor. Auf dem Cluster laufen die Befehle über die Jobskripte, etwa `sbatch slurm/train.sbatch --config configs/smoke.toml`. Welche Jobs es gibt, steht in [dachs.md](dachs.md), welche Läufe es gibt und warum, in [cluster-training.md](cluster-training.md).
+
+Instruction-Tuning läuft über ein eigenes Skript, weil es die Daten selbst baut und `train.run` mit `data=...` aufruft:
+
+```bash
+# Smoke-Lauf ohne fremde Daten, schreibt data/mini-smoltalk.jsonl
+uv run python scripts/train_instruct.py --config configs/smoke-cpu.toml --mini --seq-len 32
+
+# SmolTalk als Parquet unter data/smoltalk/data/all/ (train-* und test-*)
+uv run --with pyarrow python scripts/train_instruct.py \
+  --config configs/smoltalk-small.toml --data smoltalk/data/all --limit 50000
+```
+
+Einmalig laden: `uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk --repo-type dataset --include "data/all/*" --local-dir data/smoltalk`. Auf dem Cluster gehört PyArrow zusätzlich in die `.venv`: `uv pip install --python .venv/bin/python pyarrow`. `uv sync` entfernt es wieder, dann den Befehl erneut ausführen.
+
+Auf dem Cluster schickt `sbatch slurm/train_instruct.sbatch` den Lauf mit `configs/smoltalk-small.toml` und den ersten 50000 Beispielen ab. Argumente dahinter gehen an das Skript, etwa `--limit 100000`; ein eigenes `--config` ersetzt die Voreinstellung. Vor `torchrun` prüft `--check` Datenquelle und PyArrow.
+
+`--data` ist relativ zu `data/` oder absolut. Ohne `--data` gilt `data.file` aus der Konfiguration. Nur Antworten und ihre EOS-Tokens tragen zum Loss bei, Prompt und Padding sind `-100`.
 
 ## Etwas ändern
 

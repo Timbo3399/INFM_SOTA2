@@ -14,7 +14,7 @@ Wie der Code aufgebaut ist und wie man ihn aufruft, steht kurz in [docs/code.md]
 | `notebooks/` | `workbook_timo_cluster.ipynb` wertet die Läufe von Woche 6 aus |
 | `results/` | Ergebnisse der Läufe als JSON, `results/week06/<benutzer>/<gruppe>/` |
 | `tests/` | Unittests für `src/` und die Skripte in `slurm/` |
-| `scripts/` | `smoke_notebook.py` führt das Notebook im Smoke-Test aus |
+| `scripts/` | `smoke_notebook.py` führt das Notebook im Smoke-Test aus, `train_instruct.py` trainiert auf SmolTalk |
 | `docs/` | Anleitungen und der Entwurf von Woche 6 |
 | `old/` | was nicht mehr gebraucht wird, siehe [old/README.md](old/README.md) |
 | `.github/`, `.githooks/` | CI und Git-Hook, beide mit denselben Checks |
@@ -51,7 +51,7 @@ uv run python -m infm_sota2 train --config configs/smoke-cpu.toml
 
 Das Ergebnis landet unter `results/week06/<benutzer>/week6-smoke/` und endet auf `-local.json`. Solche Dateien gehören nicht ins Repo. Eine vorhandene Ergebnisdatei wird nie überschrieben, vor einem zweiten Smoke-Lauf also die alte `-local.json` löschen. Sonst bricht er am Ende mit `FileExistsError` ab.
 
-Die echten Läufe starten auf dem Cluster mit `sbatch`, die Anleitung steht in [docs/dachs.md](docs/dachs.md). Ausgewertet werden sie in `notebooks/workbook_timo_cluster.ipynb`.
+Die echten Läufe starten auf dem Cluster mit `sbatch`, die Anleitung steht in [docs/dachs.md](docs/dachs.md). Ausgewertet werden sie in `notebooks/workbook_timo_cluster.ipynb`. Instruction-Tuning mit SmolTalk startet dort mit `sbatch slurm/train_instruct.sbatch`.
 
 ## Checks
 
