@@ -6,16 +6,125 @@ ca. **12.000 Tokens/s** gemessen.
 
 Dieser Branch enthält nur dieses Dokument. Es wurde kein Produktivcode geändert.
 
-**Kurzfassung:** 12.000 Tokens/s sind für 8x H100 SXM5 deutlich zu wenig. Je nach
-globaler Batchgröße sind eher **0,3 bis 2,3 Mio. Tokens/s** zu erwarten. Die
-wahrscheinlichsten Ursachen sind (1) die Zahl ist Wanduhr inklusive
-`torch.compile`/Validierung und nicht `result.tokens_per_second`, (2) die lokale
-Batchgröße ist 1, (3) NCCL, Threads oder `torch.compile` laufen auf dem gpu8-Knoten
-nicht wie erwartet. Der DataLoader ist bei diesem Modell **nicht** die Ursache.
+**Kurzfassung (nach Auswertung des echten Laufs):** Die 12.000 Tokens/s sind ein
+echter Trainingsdurchsatz, keine Wanduhr-Verzerrung durch `torch.compile` oder
+Validierung. Der Lauf ist außerdem **nicht** an der lokalen Batchgröße 1 gescheitert
+(sie war 16). Die W&B-Systemmetriken des Laufs zeigen eine klare Ursache:
+**GPU 7 auf `gpu801` lief thermisch gedrosselt mit ca. 345–675 MHz bei 86–89 °C,
+während die übrigen sieben GPUs mit ca. 1980 MHz bei 38–68 °C liefen.** In einem
+synchronen DDP-Lauf wartet jeder Schritt auf die langsamste GPU; die GPUs 0–6 waren
+in ca. 80 % der Messpunkte im Leerlauf (ca. 150 W), während GPU 7 noch rechnete.
+Damit ist GPU 7 der Flaschenhals des gesamten Jobs. Details in Abschnitt 0.
 
-Ohne die JSON-Datei und das Log des Laufs lässt sich die Ursache nicht eindeutig
-festlegen. Die folgenden Punkte sind nach Wahrscheinlichkeit sortiert, jeweils mit
+Ohne Log (`output.log` fehlt im W&B-Run) bleibt ein kleiner Rest unsicher. Die
+weiteren Punkte ab Abschnitt 1 sind nach Wahrscheinlichkeit sortiert, jeweils mit
 Prüfung und kurzer Lösung.
+
+---
+
+## 0. Auswertung des konkreten Laufs `puzifsq5` (Nachtrag)
+
+Dieser Abschnitt wurde nach dem ursprünglichen Dokument ergänzt, nachdem die
+W&B-Daten des Laufs vorlagen. Quelle: `wandb.Api().run(...)`, Run
+`/hochschule-offenburg/SOTA_2/runs/puzifsq5`, Config, Summary, History und
+`run.history(stream="system")`.
+
+**Eckdaten des Laufs**
+
+| Feld | Wert |
+|---|---|
+| Host / Partition | `gpu801`, `gpu8`, 8x `NVIDIA H100 80GB HBM3` |
+| Kommando | `-m infm_sota2.cluster.train --config configs/custom-small.toml --resume checkpoints/runs/custom-small-gpus2.pth` |
+| Git-Commit | `c705a33` (Branch `new/artur`), also **nicht** `week/08` |
+| Modell | GPT-2 Small, `seq_len=256`, `bf16-mixed`, `inductor`, fused AdamW |
+| Batch | global 128, **lokal 16**, `world_size=8` |
+| Dauer / Schritte | 4831 s, 1500 Schritte, 49,15 Mio. Tokens, `epoch=0.53` |
+| Gemessen | `throughput/tokens_per_second = 12701.67` (W&B-Median, ohne Compile/Validierung) |
+| Slurm | `cpus_per_task=8`, `job_cpus_per_node=8`, `mem_per_node=67584` (66 GB), `ntasks_per_node=1` |
+
+Der Wert `12701.67` ist bereits der um `world_size` korrigierte **Steady-State**-
+Durchsatz (das erste Intervall mit `torch.compile` und alle Validierungen sind
+ausgeschlossen). Bei 4096 Tokens pro lokaler Batch ergibt das
+**~2,58 s pro Trainingsschritt**. Das ist die Zahl, die erklärt werden muss.
+
+**Befund A (bestätigt): GPU 7 ist thermisch gedrosselt und bremst alle aus**
+
+Aus `run.history(stream="system")` (243 GPU-Messpunkte über den Lauf):
+
+| GPU | Ø smClock | Ø Temperatur | Ø Leistung | Ø `smActive` | Ø `pipeTensorActive` |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 1960 MHz | 44 °C | 260 W | 28 % | 0,27 % |
+| 1 | 1961 MHz | 42 °C | 263 W | 29 % | 0,28 % |
+| 2 | 1963 MHz | 45 °C | 261 W | 29 % | 0,28 % |
+| 3 | 1959 MHz | 42 °C | 263 W | 29 % | 0,28 % |
+| 4 | 1961 MHz | 46 °C | 265 W | 29 % | 0,29 % |
+| 5 | 1964 MHz | 44 °C | 263 W | 29 % | 0,28 % |
+| 6 | 1960 MHz | 44 °C | 266 W | 29 % | 0,28 % |
+| **7** | **447–507 MHz** | **87 °C** | 198 W | **91 %** | **1,5 %** |
+
+GPU 7 lief über den gesamten Lauf bei **345–675 MHz** (Median 375 MHz), also
+etwa **19–25 % des Normal-Takts**, und lag dauerhaft bei **86–89 °C**. Das ist
+thermisches Throttling (H100 drosselt in diesem Bereich). Die anderen GPUs lagen
+bei 1980 MHz und 38–68 °C. Ein so heißer Chip bei so niedrigem Takt ist ein
+Hardware-/Kühlungsproblem des Knotens, nicht des Codes.
+
+Weil DDP nach jedem Optimizer-Schritt all-reduced und synchronisiert, kann der Job
+nie schneller sein als GPU 7. Die Messpunkte bestätigen das Muster: In den
+„Low-Power“-Samples (198 von 243) lagen die GPUs 0–6 bei ca. 150 W und fast ohne
+Rechenlast, während GPU 7 weiter rechnete (`smActive` 89 %, `pipeFp32Active` 64 %).
+Die sieben gesunden GPUs warteten also auf die eine gedrosselte.
+
+**Befund B (bestätigt): Die Zahl ist kein Messartefakt**
+
+W&B `throughput/tokens_per_second` enthält weder `torch.compile` noch Validierung
+(beides ist im Code ausgeschlossen). Der Wert ist damit ein echter
+Trainingsdurchsatz. Die Hypothese „12k ist nur Wanduhr inkl. Compile“ aus
+Abschnitt 3.1 trifft für diesen Lauf **nicht** zu.
+
+**Befund C (bestätigt): Lokale Batch war 16, nicht 1**
+
+`batch_size=128`, `world_size=8` ⇒ lokal 16. Die Hypothese „lokale Batch 1“ aus
+Abschnitt 3.2 trifft für diesen Lauf **nicht** zu. Der Lauf war außerdem
+Pre-Training (`cluster.train`, `train-*.parquet`, Resume von `custom-small-gpus2`),
+kein Instruction-Tuning; die Recompile-Hypothese aus Abschnitt 3.4 entfällt.
+
+**Befund D (Mitverursacher): zu wenig CPU und Speicher für 8 Ränge**
+
+Slurm hat dem Job nur **8 CPUs und 66 GB RAM** für 8 Prozesse gegeben
+(`cpus_per_task=8`, `job_cpus_per_node=8`, `trtres_per_task=cpu=8`). Jeder Rang hat
+damit effektiv einen Kern für DataLoader, `torch.compile`-Worker und NCCL-Threads.
+W&B meldet im Prozess nur ~26 Threads und ~11 % Gesamt-CPU-Auslastung, aber auf
+8 Kernen ist das bereits Sättigung. Das ist kein alleiniger Grund für 2,58 s/Step,
+macht den Straggler-Effekt aber schlimmer.
+
+**Befund E (Mitverursacher im Code): voller FP32-Logit-Kopie pro Schritt**
+
+`batch_loss` macht `logits.flatten(0, 1).float()` (`training/loop.py`). Das
+materialisiert jeden Schritt eine zusätzliche FP32-Kopie der Logits
+(16 × 256 × 50257 × 4 Byte ≈ **823 MB**) und erklärt einen Teil der ~23 GB
+GPU-Speicher pro Rang. `F.cross_entropy` akzeptiert die Logits direkt; der
+`.float()`-Cast ist für bf16-Training nicht nötig.
+
+**Empfehlung aus Befund A–E**
+
+1. **Vom Knoten `gpu801` weggehen bzw. GPU 7 ausschließen.** Job mit
+   `--exclude=gpu801` neu starten oder den Admin auf die dauerhaft 87 °C heiße
+   GPU 7 hinweisen. Vor dem Start immer prüfen:
+   `nvidia-smi -q -d CLOCK,TEMPERATURE,POWER` und `nvidia-smi topo -m`.
+2. **Mehr Ressourcen anfordern:** für 8 GPUs mindestens
+   `--cpus-per-task=64` (besser 128) und `--mem=0` bzw. ≥ 512 GB.
+3. **`OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`** setzen, damit 8 Ränge sich nicht
+   gegenseitig die wenigen Kerne wegnehmen.
+4. Den `.float()`-Cast in `batch_loss` entfernen (bzw. `F.cross_entropy` direkt
+   auf den bf16-Logits rechnen lassen) — das ist eine Code-Änderung und daher hier
+   nur als Empfehlung, nicht umgesetzt.
+5. Nach dem Wechsel auf einen gesunden Knoten denselben Lauf wiederholen und
+   `throughput/tokens_per_second` mit dem Wert hier vergleichen.
+
+> **Hinweis:** Das ursprüngliche Dokument unten wurde vor Kenntnis dieses Laufs
+> geschrieben. Die Abschnitte 1–6 bleiben als allgemeine Checkliste nützlich, aber
+> die auf diesen Lauf bezogenen Hypothesen (Wanduhr, lokale Batch 1,
+> Instruct-Recompiles) sind durch Befund B–D widerlegt.
 
 ---
 
@@ -80,6 +189,10 @@ Konfiguration für 8 GPUs auf einem Knoten; `slurm/train.sbatch` ist für gpu1
 
 ### 3.1 Die 12.000 sind Wanduhr inklusive Compile und Validierung
 
+> **Für `puzifsq5` widerlegt:** W&B zeigt 12.701 Tokens/s als Steady-State-Median
+> ohne Compile/Validierung. Siehe Abschnitt 0, Befund B. Der Punkt bleibt als
+> allgemeine Prüfung relevant.
+
 **Warum:** `fit_seconds` enthält `torch.compile`, jede Validierung (auf **allen**
 Rängen, siehe 4.1) und Checkpoint-Schreiben. `tokens_per_second` enthält das
 nicht. Bei einem kurzen Testlauf dominieren diese Posten.
@@ -93,6 +206,9 @@ verwenden. Für einen fairen Test mindestens 2 Epochen trainieren und die erste
 Validierung/den Compile nicht mitzählen.
 
 ### 3.2 Lokale Batchgröße ist 1
+
+> **Für `puzifsq5` widerlegt:** global 128 / 8 Ränge ⇒ lokal 16. Siehe
+> Abschnitt 0, Befund C. Der Punkt gilt nur für Läufe mit `batch_size = 8`.
 
 **Warum:** `config.train.batch_size` ist die **globale** Batchgröße
 (`src/infm_sota2/config.py:32`). `fit` teilt sie durch `world_size`
@@ -345,15 +461,19 @@ Performance-Aussagen oder kosten unnötig Zeit.
 
 ## 6. Fazit
 
+- **Konkrete Ursache für `puzifsq5`:** GPU 7 auf `gpu801` war thermisch gedrosselt
+  (345–675 MHz bei 86–89 °C statt 1980 MHz bei 38–68 °C). In synchronem DDP ist
+  damit die langsamste GPU der Takt des ganzen Jobs; die übrigen sieben waren zu
+  ca. 80 % im Leerlauf. Das ist der belegte Hauptgrund. Siehe Abschnitt 0.
 - 12.000 Tokens/s sind für 8x H100 SXM5 kein plausibles Ergebnis für
-  GPT-2 Small mit 256 Tokens. Entweder ist die Zahl Wanduhr inklusive
-  Compile/Validierung, oder die Kommunikation/Compile/Thread-Konfiguration
-  ist kaputt.
+  GPT-2 Small mit 256 Tokens. Bei diesem Lauf war die Zahl echter
+  Trainingsdurchsatz, keine Wanduhr-Verzerrung.
 - Der DataLoader mit `num_workers=0` ist bei den im Speicher liegenden
   Token-Tensoren nicht die Ursache.
 - Die erste Prüfung ist immer: `result.tokens_per_second` gegen
-  `tokens_seen / fit_seconds` und `environment.world_size` gegen die
-  erwarteten 8 stellen.
+  `tokens_seen / fit_seconds`, `environment.world_size` gegen die erwarteten 8
+  und die GPU-Temperaturen/-Takten (`nvidia-smi -q -d CLOCK,TEMPERATURE,POWER`)
+  prüfen.
 - Für belastbare Skalierungsaussagen: gleiche globale Batch, gleiche
   Lernrate, mindestens 2 Epochen, 1-GPU-Baseline auf derselben Hardware,
   und getrennte Angabe von steady-state Tokens/s und Wanduhr.
