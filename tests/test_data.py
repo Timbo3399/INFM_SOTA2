@@ -4,7 +4,7 @@ import sys
 import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest import TestCase, mock
+from unittest import TestCase
 
 import tiktoken
 import torch
@@ -413,7 +413,7 @@ class HuggingFaceTest(TestCase):
     def test_documents_are_shuffled_split_and_joined(self):
         module = tests.helpers.fake_datasets(STORIES)
 
-        with mock.patch.dict(sys.modules, {"datasets": module}):
+        with tests.helpers.installed(module):
             data = self.load()
 
         self.assertEqual(module.calls, [("user/stories", None, "train[:40]")])
@@ -423,17 +423,13 @@ class HuggingFaceTest(TestCase):
         self.assertNotEqual(parts[0][:3], STORIES[:3])  # gemischt
 
     def test_same_seed_gives_same_split(self):
-        with mock.patch.dict(
-            sys.modules, {"datasets": tests.helpers.fake_datasets(STORIES)}
-        ):
+        with tests.helpers.installed(tests.helpers.fake_datasets(STORIES)):
             first, second = self.load(), self.load()
 
         self.assertEqual(first.train, second.train)
 
     def test_documents_are_separated_by_end_of_text_token(self):
-        with mock.patch.dict(
-            sys.modules, {"datasets": tests.helpers.fake_datasets(STORIES)}
-        ):
+        with tests.helpers.installed(tests.helpers.fake_datasets(STORIES)):
             data = self.load()
 
         tokens = data.datasets["train"].tokens
@@ -443,9 +439,7 @@ class HuggingFaceTest(TestCase):
     def test_empty_documents_are_dropped(self):
         documents = [*STORIES, "", "   "]
 
-        with mock.patch.dict(
-            sys.modules, {"datasets": tests.helpers.fake_datasets(documents)}
-        ):
+        with tests.helpers.installed(tests.helpers.fake_datasets(documents)):
             data = self.load(documents)
 
         self.assertNotIn(END_OF_TEXT * 2, data.train + data.val + data.test)
@@ -454,14 +448,14 @@ class HuggingFaceTest(TestCase):
         module = tests.helpers.fake_datasets(STORIES, column="content")
 
         with (
-            mock.patch.dict(sys.modules, {"datasets": module}),
+            tests.helpers.installed(module),
             self.assertRaisesRegex(ValueError, "'text'.*content"),
         ):
             self.load()
 
     def test_missing_package_says_how_to_install(self):
         with (
-            mock.patch.dict(sys.modules, {"datasets": None}),
+            tests.helpers.installed(None),
             self.assertRaisesRegex(RuntimeError, "uv run --with datasets"),
         ):
             self.load()

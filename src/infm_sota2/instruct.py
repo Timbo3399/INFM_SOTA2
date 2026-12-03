@@ -3,8 +3,10 @@ dynamisch padden.
 
 Die Daten liegen als Parquet von HuggingFaceTB/smoltalk vor, mit einer Spalte
 ``messages`` aus ``{role, content}``. Für den Smoke-Lauf schreibt
-``write_mini_smoltalk`` dieselbe Struktur als JSONL. Beide Wege teilen sich
-Formatierung, Maske und Collate; nur der Leser unterscheidet sich.
+``write_mini_smoltalk`` dieselbe Struktur als JSONL. Statt lokaler Dateien geht
+auch ein Datensatz direkt vom Hugging Face Hub (``InstructSplits.from_huggingface``).
+Alle Wege teilen sich Formatierung, Maske und Collate; nur der Leser
+unterscheidet sich.
 """
 
 import importlib
@@ -15,11 +17,13 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import ModuleType
-from typing import Literal
+from typing import Any, Literal
 
 import tiktoken
 import torch
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
+
+from infm_sota2.data import datasets_module
 
 Split = Literal["train", "val", "test"]
 IGNORE_INDEX = -100
@@ -186,11 +190,61 @@ class InstructSplits:
         """
         train_files, test_files = _split_files(path)
         train_pool = _read_files(train_files, max_examples)
-        if test_files:
-            train, val = _split_train_val(train_pool, train_ratio, val_ratio, seed)
-            test = _read_files(test_files, max_examples)
+        test = _read_files(test_files, max_examples) if test_files else None
+        return cls.from_conversations(
+            train_pool, test, train_ratio, val_ratio, seq_len, seed
+        )
+
+    @classmethod
+    def from_huggingface(
+        cls,
+        path: str,
+        name: str | None,
+        split: str,
+        column: str,
+        *,
+        train_ratio: float,
+        val_ratio: float,
+        seq_len: int,
+        seed: int,
+        max_examples: int | None = None,
+    ) -> "InstructSplits":
+        """Gespräche direkt vom Hugging Face Hub, etwa ``HuggingFaceTB/smoltalk``
+        mit ``name="all"`` und ``column="messages"``.
+
+        ``datasets.load_dataset`` lädt ``split`` oder nimmt ihn aus dem Cache. Hat
+        der Datensatz einen Split ``test``, bleibt er der Testteil, wie die
+        ``test-*``-Shards bei ``from_path``. ``max_examples`` gilt je Split.
+        """
+        module = datasets_module()
+        source = module.load_dataset(path, name, split=split)
+        train_pool = _hub_conversations(source, column, max_examples, path)
+        try:
+            test_source = module.load_dataset(path, name, split="test")
+        except ValueError:  # datasets meldet einen fehlenden Split so
+            test = None
         else:
+            test = _hub_conversations(test_source, column, max_examples, path)
+        return cls.from_conversations(
+            train_pool, test, train_ratio, val_ratio, seq_len, seed
+        )
+
+    @classmethod
+    def from_conversations(
+        cls,
+        train_pool: list[Conversation],
+        test: list[Conversation] | None,
+        train_ratio: float,
+        val_ratio: float,
+        seq_len: int,
+        seed: int,
+    ) -> "InstructSplits":
+        """Teilt ``train_pool`` in Training und Validierung, ohne ``test`` auch
+        den Testteil davon ab, und tokenisiert alle drei Teile."""
+        if test is None:
             train, val, test = _split_three(train_pool, train_ratio, val_ratio, seed)
+        else:
+            train, val = _split_train_val(train_pool, train_ratio, val_ratio, seed)
 
         tokenizer = tiktoken.get_encoding("gpt2")
         datasets: dict[Split, InstructDataset] = {
@@ -367,6 +421,32 @@ def _read_parquet(path: Path, max_examples: int | None) -> list[Conversation]:
                     conversations.append(conversation)
                 if max_examples is not None and len(conversations) >= max_examples:
                     return conversations
+    return conversations
+
+
+def _hub_conversations(
+    dataset: Any, column: str, max_examples: int | None, where: str
+) -> list[Conversation]:
+    """Gespräche aus der Spalte ``column`` eines ``datasets.Dataset``.
+
+    Liest blockweise und hört bei ``max_examples`` auf, damit nicht die ganze
+    Spalte als Python-Objekte im Speicher landet.
+    """
+    if column not in dataset.column_names:
+        raise ValueError(
+            f"{where} has no column {column!r}, "
+            f"columns: {', '.join(dataset.column_names)}"
+        )
+    conversations: list[Conversation] = []
+    row = 0
+    for batch in dataset.iter(batch_size=1000):
+        for value in batch[column]:
+            row += 1
+            conversation = _conversation_from_messages(value, f"{where}:{row}")
+            if conversation is not None:
+                conversations.append(conversation)
+            if max_examples is not None and len(conversations) >= max_examples:
+                return conversations
     return conversations
 
 

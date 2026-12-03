@@ -2,8 +2,10 @@
 
 Das Skript liest eine normale TOML-Datei für Modell, Training und Report, baut
 statt der Buchdaten einen ``InstructSplits``-Datensatz und ruft ``train.run`` mit
-``data=...`` auf. Ohne ``--data`` gilt ``data.file`` aus der Konfiguration, mit
-``--mini`` entsteht ein kleines JSONL im SmolTalk-Schema.
+``data=...`` auf. Die Daten kommen aus ``--data`` (lokale Dateien), ``--hub``
+(direkt vom Hugging Face Hub), ``--mini`` (ein kleines JSONL im SmolTalk-Schema)
+oder ohne Option aus der Konfiguration: ``[data.huggingface]``, sonst
+``data.file``.
 
 Beispiele::
 
@@ -13,6 +15,9 @@ Beispiele::
         --config configs/smoltalk-small.toml --data smoltalk/data/all --limit 50000
     uv run --with pyarrow python scripts/train_instruct.py \
         --config configs/smoltalk-small-pretrained.toml --limit 50000
+    uv run --with datasets python scripts/train_instruct.py \
+        --config configs/smoltalk-small.toml --hub HuggingFaceTB/smoltalk \
+        --hub-name all --limit 50000
 """
 
 import argparse
@@ -21,7 +26,8 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
-from infm_sota2.config import RunConfig, load_config
+from infm_sota2.config import HuggingFaceSettings, RunConfig, load_config
+from infm_sota2.data import datasets_module
 from infm_sota2.env import Environment, destroy_distributed, init_distributed
 from infm_sota2.instruct import InstructSplits, check_source, write_mini_smoltalk
 from infm_sota2.train import PRETRAINED_FILE, REPO_DIR, run
@@ -44,10 +50,17 @@ def main(argv: list[str] | None = None) -> None:
         type=Path,
         help="JSONL/Parquet-Datei oder Ordner, relativ zu data/ oder absolut",
     )
+    source.add_argument(
+        "--hub",
+        help="Datensatz auf dem Hugging Face Hub, z. B. HuggingFaceTB/smoltalk",
+    )
+    parser.add_argument(
+        "--hub-name", help="Unterkonfiguration für --hub, bei SmolTalk z. B. all"
+    )
     parser.add_argument(
         "--check",
         action="store_true",
-        help="nur Datenquelle und PyArrow prüfen, dann beenden",
+        help="nur Datenquelle und PyArrow bzw. datasets prüfen, dann beenden",
     )
     parser.add_argument("--seq-len", type=_positive_int)
     parser.add_argument("--train-ratio", type=_positive_float)
@@ -63,9 +76,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
+    if args.hub_name is not None and args.hub is None:
+        parser.error("--hub-name needs --hub")
     config = load_config(args.config)
     env = Environment.detect(smoke_test=args.mini)
-    path = _data_path(args, config, env)
+    hub = _hub_settings(args, config)
+    path = None if hub is not None else _data_path(args, config, env)
     seq_len = config.data.seq_len if args.seq_len is None else args.seq_len
     context_length = config.model["context_length"]
     assert isinstance(context_length, int)  # load_config hat den Typ geprüft
@@ -74,7 +90,14 @@ def main(argv: list[str] | None = None) -> None:
             f"--seq-len {seq_len} is longer than model.context_length {context_length}"
         )
     if args.check:
-        train_files, test_files = check_source(path)
+        if hub is None:
+            assert path is not None
+            train_files, test_files = check_source(path)
+            found = f"{path} ({train_files} train, {test_files} test)"
+        else:
+            # Aus dem Cache bzw. vom Hub; mit HF_HUB_OFFLINE=1 nur aus dem Cache.
+            source = datasets_module().load_dataset(hub.path, hub.name, split=hub.split)
+            found = f"{hub.path} {hub.split} ({len(source)} rows)"
         if config.start_from_pretrained:
             # Der Slurm-Job soll fehlende GPT-2-Gewichte vor torchrun melden.
             weights = env.data_dir / PRETRAINED_FILE
@@ -83,31 +106,45 @@ def main(argv: list[str] | None = None) -> None:
                     f"{weights} not found. Download it on the login node with "
                     "`slurm/setup.sh` or see docs/instruct-quickstart.md."
                 )
-        print(f"ok: {path} ({train_files} train, {test_files} test)")
+        print(f"ok: {found}")
         return
 
-    data = InstructSplits.from_path(
-        path,
-        train_ratio=config.data.train_ratio
+    split_options = {
+        "train_ratio": config.data.train_ratio
         if args.train_ratio is None
         else args.train_ratio,
-        val_ratio=config.data.val_ratio if args.val_ratio is None else args.val_ratio,
-        seq_len=seq_len,
-        seed=config.seed,
-        max_examples=args.limit,
-    )
+        "val_ratio": config.data.val_ratio
+        if args.val_ratio is None
+        else args.val_ratio,
+        "seq_len": seq_len,
+        "seed": config.seed,
+        "max_examples": args.limit,
+    }
+    if hub is None:
+        assert path is not None
+        data = InstructSplits.from_path(path, **split_options)
+        source_name = str(path)
+        data_settings = replace(
+            config.data, file=_record_path(path, env), huggingface=None
+        )
+    else:
+        data = InstructSplits.from_huggingface(
+            hub.path, hub.name, hub.split, hub.text_column, **split_options
+        )
+        source_name = hub.path
+        data_settings = replace(config.data, file="", huggingface=hub)
     config = replace(
         config,
         name=config.name if args.name is None else args.name,
         group=config.group if args.group is None else args.group,
-        data=replace(config.data, file=_record_path(path, env), seq_len=seq_len),
+        data=replace(data_settings, seq_len=seq_len),
     )
 
     if env.rank == 0:
         sizes = ", ".join(
             f"{split} {len(dataset)}" for split, dataset in data.datasets.items()
         )
-        print(f"Daten: {path} ({sizes})")
+        print(f"Daten: {source_name} ({sizes})")
     init_distributed(env)
     try:
         run(
@@ -120,6 +157,20 @@ def main(argv: list[str] | None = None) -> None:
         )
     finally:
         destroy_distributed(env)
+
+
+def _hub_settings(
+    args: argparse.Namespace, config: RunConfig
+) -> HuggingFaceSettings | None:
+    """``--hub`` oder ``[data.huggingface]`` aus der Konfiguration, sonst ``None``.
+
+    ``--data`` und ``--mini`` gehen vor der Tabelle in der Konfiguration.
+    """
+    if args.hub is not None:
+        return HuggingFaceSettings(args.hub, args.hub_name, "train", "messages")
+    if args.data is None and not args.mini:
+        return config.data.huggingface
+    return None
 
 
 def _data_path(args: argparse.Namespace, config: RunConfig, env: Environment) -> Path:

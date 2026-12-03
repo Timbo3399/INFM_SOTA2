@@ -21,6 +21,19 @@ uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk \
 Nach jedem `uv sync` oder `slurm/setup.sh` PyArrow erneut installieren. Die
 GPT-2-Gewichte braucht nur der Warmstart; der Zufallsstart kommt ohne sie aus.
 
+Statt `hf download` und PyArrow geht es auch direkt über den Hub mit dem Paket
+`datasets`. Es lädt SmolTalk einmal in den Cache (`~/.cache/huggingface`), danach
+lesen die Jobs nur noch von dort:
+
+```bash
+uv pip install --python .venv/bin/python datasets
+.venv/bin/python -c "import datasets; datasets.load_dataset('HuggingFaceTB/smoltalk', 'all', split='train'); datasets.load_dataset('HuggingFaceTB/smoltalk', 'all', split='test')"
+```
+
+Im Job dann `--hub HuggingFaceTB/smoltalk --hub-name all` anhängen und mit
+`HF_HUB_OFFLINE=1` abschicken, etwa
+`HF_HUB_OFFLINE=1 sbatch slurm/train_instruct.sbatch --hub HuggingFaceTB/smoltalk --hub-name all`.
+
 ## 2. Prüfen
 
 ```bash
@@ -63,7 +76,8 @@ Ohne `--config` gilt `configs/smoltalk-small.toml` (Zufallsstart) mit 50k.
 `--limit` gilt je Quelle (`train-*` und `test-*`), die volle Menge sind rund
 500k Gespräche. Ohne `--name` überschreibt jeder Lauf denselben Checkpoint.
 `--time` überschreibt die Voreinstellung im Jobskript. Weitere Optionen sind
-`--seq-len`, `--train-ratio`, `--val-ratio`, `--data` und `--group`.
+`--seq-len`, `--train-ratio`, `--val-ratio`, `--data`, `--hub`, `--hub-name` und
+`--group`.
 
 ## 4. Was trainiert wird
 

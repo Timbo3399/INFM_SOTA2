@@ -3,6 +3,7 @@ import importlib.util
 import json
 import tempfile
 from pathlib import Path
+from types import ModuleType
 from unittest import TestCase, skipUnless
 
 import tiktoken
@@ -21,6 +22,7 @@ from infm_sota2.instruct import (
     pad_lengths,
     write_mini_smoltalk,
 )
+from tests import helpers
 
 TOKENIZER = tiktoken.get_encoding("gpt2")
 
@@ -285,3 +287,84 @@ class InstructSplitsTest(TestCase):
         loader = data.train_loader(4, 7, 0, 1)
 
         self.assertEqual(loader.num_workers, LOADER_WORKERS)
+
+
+def messages(i: int) -> list[dict[str, str]]:
+    return [
+        {"role": "user", "content": f"Question {i}?"},
+        {"role": "assistant", "content": f"Answer {i}."},
+    ]
+
+
+class InstructHubTest(TestCase):
+    def load(self, module: ModuleType, **overrides: object) -> InstructSplits:
+        args: dict[str, object] = {
+            "train_ratio": 0.8,
+            "val_ratio": 0.1,
+            "seq_len": 32,
+            "seed": 7,
+        }
+        with helpers.installed(module):
+            return InstructSplits.from_huggingface(
+                "user/chat",
+                "all",
+                "train",
+                "messages",
+                **{**args, **overrides},  # type: ignore[arg-type]
+            )
+
+    def test_without_test_split_all_parts_come_from_train(self):
+        module = helpers.fake_datasets([messages(i) for i in range(20)], "messages")
+
+        data = self.load(module)
+
+        self.assertEqual(
+            [len(data.datasets[split]) for split in ("train", "val", "test")],
+            [16, 2, 2],
+        )
+        self.assertEqual(
+            module.calls,
+            [("user/chat", "all", "train"), ("user/chat", "all", "test")],
+        )
+
+    def test_test_split_stays_test(self):
+        module = helpers.fake_datasets(
+            [messages(i) for i in range(20)],
+            "messages",
+            test=[messages(100 + i) for i in range(5)],
+        )
+
+        data = self.load(module)
+
+        self.assertEqual(
+            [len(data.datasets[split]) for split in ("train", "val", "test")],
+            [18, 2, 5],
+        )
+
+    def test_limit_applies_to_each_split(self):
+        module = helpers.fake_datasets(
+            [messages(i) for i in range(2500)],
+            "messages",
+            test=[messages(i) for i in range(50)],
+        )
+
+        data = self.load(module, max_examples=10)
+
+        self.assertEqual(
+            [len(data.datasets[split]) for split in ("train", "val", "test")],
+            [9, 1, 10],
+        )
+
+    def test_rows_without_answer_are_skipped(self):
+        rows = [messages(i) for i in range(20)]
+        rows.append([{"role": "user", "content": "No answer"}])
+
+        data = self.load(helpers.fake_datasets(rows, "messages"))
+
+        self.assertEqual(sum(len(data.datasets[s]) for s in data.datasets), 20)
+
+    def test_missing_column_names_the_columns(self):
+        module = helpers.fake_datasets([messages(0)], "conversation")
+
+        with self.assertRaisesRegex(ValueError, "'messages'.*conversation"):
+            self.load(module)

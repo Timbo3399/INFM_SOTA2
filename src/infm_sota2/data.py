@@ -275,7 +275,7 @@ class TextSplits:
         ``seed`` gemischt, nach ``train_ratio`` und ``val_ratio`` geteilt und je
         Teil mit ``<|endoftext|>`` aneinandergehängt.
         """
-        dataset = _datasets_module().load_dataset(path, name, split=split)
+        dataset = datasets_module().load_dataset(path, name, split=split)
         if text_column not in dataset.column_names:
             raise ValueError(
                 f"{path} has no column {text_column!r}, "
@@ -360,7 +360,8 @@ MINI_BOOK = {
 }
 
 
-def _datasets_module() -> ModuleType:
+def datasets_module() -> ModuleType:
+    """Das Paket ``datasets``, mit Hinweis zur Installation, falls es fehlt."""
     try:
         # Lazy über importlib, damit datasets keine feste Abhängigkeit wird.
         return importlib.import_module("datasets")

@@ -32,6 +32,7 @@ from tests.helpers import (
     MINI_BOOK,
     TINY_CONFIG,
     fake_datasets,
+    installed,
     local_env,
     tiny_model,
     write_mini_book,
@@ -129,7 +130,7 @@ class TrainRunTest(TestCase):
             train=replace(config.train, epochs=1),
         )
 
-        with mock.patch.dict("sys.modules", {"datasets": module}):
+        with installed(module):
             record = self.run_quietly(config)
 
         self.assertEqual(module.calls, [("user/stories", None, "train")])

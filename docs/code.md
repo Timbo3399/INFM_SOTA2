@@ -113,7 +113,16 @@ Auf dem Cluster schickt `sbatch slurm/train_instruct.sbatch` den Lauf mit `confi
 
 `start_from_pretrained = true` in einer TOML lädt `data/gpt2-small-124M.pth` statt neuer Zufallsgewichte. Dafür muss `model.context_length` bei `1024` bleiben, weil die Positionsgewichte von GPT-2 sonst nicht exakt passen. Den Ablauf von der Einrichtung bis zum Lauf beschreibt die [Kurzanleitung](instruct-quickstart.md).
 
-`--data` ist relativ zu `data/` oder absolut. Ohne `--data` gilt `data.file` aus der Konfiguration. Nur Antworten und ihre EOS-Tokens tragen zum Loss bei, Prompt und Padding sind `-100`.
+`--data` ist relativ zu `data/` oder absolut. Ohne `--data` gilt `data.file` aus der Konfiguration.
+
+Statt heruntergeladener Dateien geht auch der Hub direkt, mit `--hub` oder mit `[data.huggingface]` in der TOML (dann ist `text_column` die Spalte mit den Nachrichten, bei SmolTalk `messages`):
+
+```bash
+uv run --with datasets python scripts/train_instruct.py \
+  --config configs/smoltalk-small.toml --hub HuggingFaceTB/smoltalk --hub-name all --limit 50000
+```
+
+`--hub` nimmt den Split `train` und die Spalte `messages`. Hat der Datensatz einen Split `test`, bleibt er der Testteil, wie die `test-*`-Shards. `--limit` gilt je Split. `--data` und `--mini` gehen vor `[data.huggingface]`. Auf dem Cluster gilt dasselbe wie beim Pre-Training: `datasets` in die `.venv`, einmal auf dem Login-Knoten in den Cache laden, mit `HF_HUB_OFFLINE=1` abschicken (siehe [Datensätze vom Hugging Face Hub](#datensätze-vom-hugging-face-hub)). Nur Antworten und ihre EOS-Tokens tragen zum Loss bei, Prompt und Padding sind `-100`.
 
 ## Etwas ändern
 

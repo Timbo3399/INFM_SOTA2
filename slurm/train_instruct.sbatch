@@ -12,6 +12,7 @@
 # Instruction-Tuning mit SmolTalk. Abschicken aus dem eigenen Klon:
 #   sbatch slurm/train_instruct.sbatch
 #   sbatch slurm/train_instruct.sbatch --limit 100000
+#   HF_HUB_OFFLINE=1 sbatch slurm/train_instruct.sbatch --hub HuggingFaceTB/smoltalk --hub-name all
 # Ohne --config gilt configs/smoltalk-small.toml mit den ersten 50000 Beispielen.
 # Volle Menge: --config configs/smoltalk-small.toml ohne --limit, dann mehr --time.
 # Alles hinter dem Skript geht an scripts/train_instruct.py.
@@ -41,13 +42,16 @@ if ((!has_config)); then
   fi
 fi
 
-# Vor torchrun prüfen: fehlende Daten oder PyArrow sollen sofort mit dem
-# passenden Befehl für den Login-Knoten abbrechen, nicht erst nach dem Start.
+# Vor torchrun prüfen: fehlende Daten, PyArrow oder datasets sollen sofort mit
+# dem passenden Befehl für den Login-Knoten abbrechen, nicht erst nach dem Start.
 if ! python scripts/train_instruct.py --check "$@"; then
   cat >&2 <<'EOF'
 Prüfung fehlgeschlagen. Auf dem Login-Knoten im eigenen Klon:
   uv pip install --python .venv/bin/python pyarrow  # nach jedem uv sync erneut
   uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk --repo-type dataset --include "data/all/*" --local-dir data/smoltalk
+
+Mit --hub statt der beiden Zeilen oben datasets installieren und den Datensatz
+einmal in den Cache laden, siehe docs/instruct-quickstart.md.
 
 Für den Warmstart zusätzlich data/gpt2-small-124M.pth laden, siehe docs/instruct-quickstart.md.
 Danach erneut abschicken: sbatch slurm/train_instruct.sbatch
