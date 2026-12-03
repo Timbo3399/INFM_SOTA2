@@ -24,6 +24,12 @@ from torch.utils.data import DataLoader, Dataset, DistributedSampler
 Split = Literal["train", "val", "test"]
 IGNORE_INDEX = -100
 MINI_SMOLTALK = {"file": "mini-smoltalk.jsonl"}
+# Höchstens so viele verschiedene Batchlängen. Jede Länge kompiliert torch.compile
+# einmal statisch; 8 ist das Default-Limit, danach liefe das Modell ohne compile.
+PAD_LENGTHS = 8
+# Worker-Prozesse für den Train-Loader: Das Padding in collate_instruct läuft in
+# Python und soll die GPU nicht warten lassen.
+LOADER_WORKERS = 2
 # Für die Kopierprüfung im Report reichen einige Beispiele; sonst würde die
 # Suche im gesamten Trainingsmix bei SmolTalk sehr langsam.
 _REFERENCE_CONVERSATIONS = 200
@@ -81,13 +87,27 @@ def format_conversation(
     return input_ids, train_mask
 
 
+def pad_lengths(seq_len: int) -> tuple[int, ...]:
+    """Erlaubte Batchlängen: ``PAD_LENGTHS`` gleich große Stufen bis ``seq_len``."""
+    step = -(-seq_len // PAD_LENGTHS)  # aufgerundet
+    return tuple(sorted({min(i * step, seq_len) for i in range(1, PAD_LENGTHS + 1)}))
+
+
 def collate_instruct(
     batch: list[EncodedExample],
     pad_token_id: int,
     ignore_index: int = IGNORE_INDEX,
+    lengths: tuple[int, ...] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Pad auf die längste Sequenz im Batch und maskiere Prompt und Padding."""
-    batch_max_length = max(len(item.input_ids) + 1 for item in batch)
+    """Pad auf die längste Sequenz im Batch und maskiere Prompt und Padding.
+
+    Mit ``lengths`` geht es auf die nächste erlaubte Länge darüber. So gibt es nur
+    wenige Formen, und ``torch.compile`` muss nicht bei jeder Länge neu ran.
+    """
+    longest = max(len(item.input_ids) for item in batch)
+    if lengths is not None:
+        longest = next(length for length in lengths if length >= longest)
+    batch_max_length = longest + 1
     inputs_lst: list[torch.Tensor] = []
     targets_lst: list[torch.Tensor] = []
     for item in batch:
@@ -186,10 +206,20 @@ class InstructSplits:
             tokenizer=tokenizer,
         )
 
+    def collate(self) -> partial[tuple[torch.Tensor, torch.Tensor]]:
+        """``collate_instruct`` mit EOS als Padding und festen Längenstufen."""
+        seq_len = self.datasets["train"].seq_len
+        return partial(
+            collate_instruct,
+            pad_token_id=self.tokenizer.eot_token,
+            lengths=pad_lengths(seq_len),
+        )
+
     def train_loader(
         self, batch_size: int, seed: int, rank: int, world_size: int
     ) -> DataLoader:
-        """Train-Loader für Rang ``rank`` von ``world_size``, wie bei TextSplits."""
+        """Train-Loader für Rang ``rank`` von ``world_size``, wie bei TextSplits,
+        mit ``LOADER_WORKERS`` Worker-Prozessen."""
         sampler = DistributedSampler(
             self.datasets["train"],
             num_replicas=world_size,
@@ -203,14 +233,17 @@ class InstructSplits:
             batch_size=batch_size,
             sampler=sampler,
             drop_last=True,
-            collate_fn=partial(collate_instruct, pad_token_id=self.tokenizer.eot_token),
+            collate_fn=self.collate(),
+            num_workers=LOADER_WORKERS,
+            persistent_workers=True,
+            pin_memory=torch.cuda.is_available(),
         )
 
     def loader(self, split: Literal["val", "test"], batch_size: int) -> DataLoader:
         return DataLoader(
             self.datasets[split],
             batch_size=batch_size,
-            collate_fn=partial(collate_instruct, pad_token_id=self.tokenizer.eot_token),
+            collate_fn=self.collate(),
         )
 
 

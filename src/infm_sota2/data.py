@@ -282,6 +282,8 @@ class TextSplits:
             batch_size=batch_size,
             sampler=sampler,
             drop_last=True,
+            # Gepinnter Speicher: Die Kopie auf die GPU läuft asynchron.
+            pin_memory=torch.cuda.is_available(),
         )
 
     def loader(self, split: Literal["val", "test"], batch_size: int) -> DataLoader:

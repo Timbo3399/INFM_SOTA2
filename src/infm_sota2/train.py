@@ -243,9 +243,13 @@ def fit(
             ddp_model.register_comm_hook(None, default_hooks.bf16_compress_hook)
         step_model = ddp_model
     if settings.compile_backend is not None:
-        # Auf ein Modul angewendet liefert torch.compile wieder ein Modul
+        # Auf ein Modul angewendet liefert torch.compile wieder ein Modul.
+        # dynamic=False: eine statische Version pro Batchlänge statt einer
+        # langsameren dynamischen; beim Buch ist die Länge ohnehin fest, beim
+        # Instruction-Tuning gibt es nur wenige Stufen (instruct.PAD_LENGTHS).
         step_model = cast(
-            nn.Module, torch.compile(step_model, backend=settings.compile_backend)
+            nn.Module,
+            torch.compile(step_model, backend=settings.compile_backend, dynamic=False),
         )
     # fused=None ist der Default von AdamW
     optimizer = torch.optim.AdamW(

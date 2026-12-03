@@ -10,6 +10,7 @@ import torch
 
 from infm_sota2.instruct import (
     IGNORE_INDEX,
+    LOADER_WORKERS,
     EncodedExample,
     InstructDataset,
     InstructSplits,
@@ -17,6 +18,7 @@ from infm_sota2.instruct import (
     check_source,
     collate_instruct,
     format_conversation,
+    pad_lengths,
     write_mini_smoltalk,
 )
 
@@ -163,6 +165,28 @@ class CollateTest(TestCase):
             ],
         )
 
+    def test_pads_up_to_next_allowed_length(self):
+        batch = [EncodedExample((1, 2, 3), (False, True, True))]
+
+        inputs, targets = collate_instruct(batch, pad_token_id=0, lengths=(2, 5, 8))
+
+        self.assertEqual(inputs.tolist(), [[1, 2, 3, 0, 0]])
+        self.assertEqual(targets.tolist(), [[2, 3] + [IGNORE_INDEX] * 3])
+
+
+class PadLengthsTest(TestCase):
+    def test_eight_equal_steps_up_to_seq_len(self):
+        self.assertEqual(pad_lengths(256), (32, 64, 96, 128, 160, 192, 224, 256))
+
+    def test_last_step_is_seq_len(self):
+        lengths = pad_lengths(100)
+
+        self.assertEqual(len(lengths), 8)
+        self.assertEqual(lengths[-1], 100)
+
+    def test_short_seq_len_has_fewer_steps(self):
+        self.assertEqual(pad_lengths(3), (1, 2, 3))
+
 
 class InstructDatasetTest(TestCase):
     def test_truncates_to_seq_len(self):
@@ -251,3 +275,13 @@ class InstructSplitsTest(TestCase):
         self.assertEqual(inputs.shape, targets.shape)
         self.assertEqual(inputs.dtype, torch.long)
         self.assertTrue((targets == IGNORE_INDEX).any())
+        self.assertIn(inputs.shape[1], pad_lengths(32))
+
+    def test_train_loader_uses_workers(self):
+        data = InstructSplits.from_path(
+            self.mini, train_ratio=0.8, val_ratio=0.1, seq_len=32, seed=7
+        )
+
+        loader = data.train_loader(4, 7, 0, 1)
+
+        self.assertEqual(loader.num_workers, LOADER_WORKERS)

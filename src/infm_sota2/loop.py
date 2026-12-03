@@ -216,7 +216,9 @@ def train(
             optimizer.zero_grad(set_to_none=True)
             for micro in range(grad_accum_steps):
                 inputs, targets = next(batches)
-                inputs, targets = inputs.to(device), targets.to(device)
+                # Asynchron, wenn der Loader gepinnten Speicher liefert
+                inputs = inputs.to(device, non_blocking=True)
+                targets = targets.to(device, non_blocking=True)
                 # Nur der letzte Mikro-Batch tauscht unter DDP die Gradienten aus
                 with _gradient_sync(model, micro == grad_accum_steps - 1):
                     # fp32: autocast aus, wie bisher mit use_amp=False
