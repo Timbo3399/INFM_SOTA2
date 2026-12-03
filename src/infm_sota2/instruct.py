@@ -45,14 +45,6 @@ class EncodedExample:
     train_mask: tuple[bool, ...]
 
 
-def read_conversations(
-    path: Path, max_examples: int | None = None
-) -> list[Conversation]:
-    """Liest JSONL oder Parquet und gibt Gespräche mit mindestens einer Antwort."""
-    train_files, test_files = _split_files(path)
-    return _read_files([*train_files, *test_files], max_examples)
-
-
 def check_source(path: Path) -> tuple[int, int]:
     """Prüft Pfad, Shards und PyArrow, bevor ein Job die GPUs belegt.
 

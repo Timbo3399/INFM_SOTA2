@@ -65,7 +65,7 @@ Einmalig laden: `uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk -
 
 Auf dem Cluster schickt `sbatch slurm/train_instruct.sbatch` den Lauf mit `configs/smoltalk-small.toml` und den ersten 50000 Beispielen ab. Argumente dahinter gehen an das Skript, etwa `--limit 100000`; ein eigenes `--config` ersetzt die Voreinstellung. Vor `torchrun` prüft `--check` Datenquelle, PyArrow und beim Warmstart die GPT-2-Gewichte.
 
-`start_from_pretrained = true` in einer TOML lädt `data/gpt2-small-124M.pth` statt neuer Zufallsgewichte. Dafür muss `model.context_length` bei `1024` bleiben, weil die Positionsgewichte von GPT-2 sonst nicht exakt passen. Den kompletten Ablauf von der Einrichtung bis zum Lauf beschreibt [instruct-tuning.md](instruct-tuning.md).
+`start_from_pretrained = true` in einer TOML lädt `data/gpt2-small-124M.pth` statt neuer Zufallsgewichte. Dafür muss `model.context_length` bei `1024` bleiben, weil die Positionsgewichte von GPT-2 sonst nicht exakt passen. Den Ablauf von der Einrichtung bis zum Lauf beschreibt die [Kurzanleitung](instruct-quickstart.md).
 
 `--data` ist relativ zu `data/` oder absolut. Ohne `--data` gilt `data.file` aus der Konfiguration. Nur Antworten und ihre EOS-Tokens tragen zum Loss bei, Prompt und Padding sind `-100`.
 

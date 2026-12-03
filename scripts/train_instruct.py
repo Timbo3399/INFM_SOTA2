@@ -81,7 +81,7 @@ def main(argv: list[str] | None = None) -> None:
             if not weights.is_file():
                 raise FileNotFoundError(
                     f"{weights} not found. Download it on the login node with "
-                    "`slurm/setup.sh` or see docs/instruct-tuning.md."
+                    "`slurm/setup.sh` or see docs/instruct-quickstart.md."
                 )
         print(f"ok: {path} ({train_files} train, {test_files} test)")
         return

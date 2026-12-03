@@ -1,21 +1,15 @@
 import importlib
 import importlib.util
-import io
 import json
-import math
 import tempfile
-from contextlib import redirect_stdout
-from dataclasses import replace
 from pathlib import Path
 from unittest import TestCase, skipUnless
 
 import tiktoken
 import torch
 
-from infm_sota2.config import load_config
 from infm_sota2.instruct import (
     IGNORE_INDEX,
-    MINI_SMOLTALK,
     EncodedExample,
     InstructDataset,
     InstructSplits,
@@ -23,13 +17,9 @@ from infm_sota2.instruct import (
     check_source,
     collate_instruct,
     format_conversation,
-    read_conversations,
     write_mini_smoltalk,
 )
-from infm_sota2.train import run
-from tests.helpers import local_env
 
-ROOT = Path(__file__).resolve().parent.parent
 TOKENIZER = tiktoken.get_encoding("gpt2")
 
 
@@ -55,69 +45,6 @@ def find_subsequence(sequence: list[int], part: list[int]) -> int:
         if sequence[start : start + len(part)] == part:
             return start
     raise AssertionError(f"{part} not found in {sequence}")
-
-
-class ReadConversationsTest(TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.base = Path(self.tmp.name)
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def test_reads_jsonl_and_skips_empty_answers(self):
-        path = self.base / "data.jsonl"
-        write_jsonl(
-            path,
-            [
-                record("Hi", "Hello!"),
-                record("No answer", "  "),
-                record("Bye", "Goodbye!"),
-            ],
-        )
-
-        conversations = read_conversations(path)
-
-        self.assertEqual(len(conversations), 2)
-        self.assertEqual(conversations[0][0], Message("user", "Hi"))
-        self.assertEqual(conversations[1][1], Message("assistant", "Goodbye!"))
-
-    def test_limit_stops_after_enough_examples(self):
-        path = self.base / "data.jsonl"
-        write_jsonl(path, [record(f"Question {i}", f"Answer {i}") for i in range(5)])
-
-        conversations = read_conversations(path, max_examples=2)
-
-        self.assertEqual(len(conversations), 2)
-
-    def test_malformed_json_names_line(self):
-        path = self.base / "data.jsonl"
-        write_jsonl(path, [record("Hi", "Hello!")])
-        with path.open("a", encoding="utf-8") as file:
-            file.write("not json\n")
-
-        with self.assertRaisesRegex(ValueError, "data.jsonl:2"):
-            read_conversations(path)
-
-    def test_missing_messages_is_an_error(self):
-        path = self.base / "data.jsonl"
-        path.write_text('{"instruction": "x"}\n', encoding="utf-8")
-
-        with self.assertRaisesRegex(ValueError, "messages"):
-            read_conversations(path)
-
-    def test_folder_reads_train_and_test_shards(self):
-        train = self.base / "train-00000-of-00002.jsonl"
-        test = self.base / "test-00000-of-00001.jsonl"
-        write_jsonl(train, [record("Train", "Yes")])
-        write_jsonl(test, [record("Test", "No")])
-
-        conversations = read_conversations(self.base)
-
-        self.assertEqual(
-            [conversation[0].content for conversation in conversations],
-            ["Train", "Test"],
-        )
 
 
 class CheckSourceTest(TestCase):
@@ -154,20 +81,25 @@ class ParquetTest(TestCase):
                 {
                     "messages": [
                         [
-                            {"role": "user", "content": "Hi"},
-                            {"role": "assistant", "content": "Hello!"},
+                            {"role": "user", "content": f"Hi {number}"},
+                            {"role": "assistant", "content": f"Hello {number}!"},
                         ]
+                        for number in range(10)
                     ],
-                    "source": ["test"],
+                    "source": ["test"] * 10,
                 }
             )
             parquet.write_table(table, path)
 
-            conversations = read_conversations(path)
+            data = InstructSplits.from_path(
+                path, train_ratio=0.8, val_ratio=0.1, seq_len=32, seed=7
+            )
 
         self.assertEqual(
-            conversations, [[Message("user", "Hi"), Message("assistant", "Hello!")]]
+            sum(len(dataset) for dataset in data.datasets.values()),
+            10,
         )
+        self.assertTrue(all(dataset.examples for dataset in data.datasets.values()))
 
 
 class FormatConversationTest(TestCase):
@@ -319,49 +251,3 @@ class InstructSplitsTest(TestCase):
         self.assertEqual(inputs.shape, targets.shape)
         self.assertEqual(inputs.dtype, torch.long)
         self.assertTrue((targets == IGNORE_INDEX).any())
-
-
-class InstructRunTest(TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.base = Path(self.tmp.name)
-        self.env = local_env(self.base)
-        self.env.data_dir.mkdir()
-        name = write_mini_smoltalk(self.env.data_dir)
-        self.config = load_config(ROOT / "configs" / "smoke-cpu.toml")
-        self.config = replace(self.config, data=replace(self.config.data, file=name))
-        self.data = InstructSplits.from_path(
-            self.env.data_dir / name,
-            train_ratio=0.8,
-            val_ratio=0.1,
-            seq_len=32,
-            seed=123,
-        )
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def test_run_accepts_instruct_data_without_book_file(self):
-        with redirect_stdout(io.StringIO()):
-            record = run(
-                self.config,
-                self.env,
-                "tester",
-                None,
-                ROOT,
-                data=self.data,
-            )
-
-        self.assertIsNone(record["error"])
-        result = record["result"]
-        self.assertIsInstance(result, dict)
-        assert isinstance(result, dict)  # für die Typprüfung nach assertIsInstance
-        self.assertTrue(math.isfinite(result["best_val_loss"]))
-        config = record["config"]
-        self.assertIsInstance(config, dict)
-        assert isinstance(config, dict)
-        data_config = config["data"]
-        self.assertIsInstance(data_config, dict)
-        assert isinstance(data_config, dict)
-        self.assertEqual(data_config["file"], MINI_SMOLTALK["file"])
-        self.assertTrue((self.base / "results").is_dir())

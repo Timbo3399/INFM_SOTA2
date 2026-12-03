@@ -118,7 +118,7 @@ uv run wandb sync wandb/offline-run-*
 
 ### SmolTalk für Instruction-Tuning
 
-Die Kurzfassung zum Loslegen steht in [instruct-quickstart.md](instruct-quickstart.md), der komplette Ablauf in [instruct-tuning.md](instruct-tuning.md).
+Die Anleitung zum Loslegen steht in [instruct-quickstart.md](instruct-quickstart.md).
 
 Das Instruction-Tuning braucht PyArrow und den Datensatz SmolTalk, beides auf dem Login-Knoten im eigenen Klon. `uv sync` entfernt PyArrow wieder, dann den ersten Befehl erneut ausführen:
 
@@ -140,7 +140,7 @@ WANDB_MODE=offline sbatch --time=04:00:00 slurm/train_instruct.sbatch \
   --config configs/smoltalk-small-pretrained.toml --limit 50000
 ```
 
-Mehr Beispiele oder eine andere Konfiguration übergibt man hinter dem Skript, etwa `sbatch slurm/train_instruct.sbatch --limit 100000`. Fehlt PyArrow, SmolTalk oder beim Warmstart die GPT-2-Gewichte, bricht der Job vor dem Training ab und nennt die Befehle oben. Der komplette Ablauf von der Einrichtung bis zur Auswertung steht in [instruct-tuning.md](instruct-tuning.md).
+Mehr Beispiele oder eine andere Konfiguration übergibt man hinter dem Skript, etwa `sbatch slurm/train_instruct.sbatch --limit 100000`. Fehlt PyArrow, SmolTalk oder beim Warmstart die GPT-2-Gewichte, bricht der Job vor dem Training ab und nennt die Befehle oben. Einrichtung, Läufe und Auswertung stehen in [instruct-quickstart.md](instruct-quickstart.md).
 
 ### Daten in einem anderen Ordner
 

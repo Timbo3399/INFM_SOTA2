@@ -1,8 +1,8 @@
 # Instruction-Tuning: Kurzanleitung
 
-Die Kurzfassung zum Loslegen. Alles Weitere steht in
-[instruct-tuning.md](instruct-tuning.md) (kompletter Ablauf) und
-[dachs.md](dachs.md) (Cluster, Slurm, Umgebung).
+Der kurze Weg von der Einrichtung bis zum Lauf auf DACHS. Die allgemeinen
+Cluster-Befehle stehen in [dachs.md](dachs.md), der Aufbau des Codes in
+[code.md](code.md).
 
 ## 1. Einmal auf dem Login-Knoten einrichten
 
@@ -18,7 +18,8 @@ uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk \
 .venv/bin/python -c "from pathlib import Path; from infm_sota2.model import GPT2_SMALL_WEIGHTS_SHA256, GPT2_SMALL_WEIGHTS_URL, download_weights; download_weights(GPT2_SMALL_WEIGHTS_URL, GPT2_SMALL_WEIGHTS_SHA256, Path('data/gpt2-small-124M.pth'))"
 ```
 
-Nach jedem `uv sync` oder `slurm/setup.sh` PyArrow erneut installieren.
+Nach jedem `uv sync` oder `slurm/setup.sh` PyArrow erneut installieren. Die
+GPT-2-Gewichte braucht nur der Warmstart; der Zufallsstart kommt ohne sie aus.
 
 ## 2. Prüfen
 
@@ -27,18 +28,51 @@ Nach jedem `uv sync` oder `slurm/setup.sh` PyArrow erneut installieren.
   --config configs/smoltalk-small-pretrained.toml
 ```
 
+Der Check prüft Pfad, Shards, PyArrow und beim Warmstart die GPT-2-Gewichte,
+trainiert aber nicht. Fehlt etwas, bricht auch der Slurm-Job vor `torchrun` ab.
+
 ## 3. Trainieren
 
+Kurzer Pipeline-Test ohne echte Daten (schreibt `data/mini-smoltalk.jsonl`, ohne
+W&B):
+
 ```bash
+sbatch --time=00:10:00 slurm/train_instruct.sbatch \
+  --mini --config configs/smoke-cpu.toml
+```
+
+Zufallsstart auf 1.000 echten Beispielen:
+
+```bash
+sbatch --time=00:20:00 slurm/train_instruct.sbatch --limit 1000
+```
+
+Warmstart ab GPT-2 mit 50k oder 150k Beispielen:
+
+```bash
+sbatch --time=01:00:00 slurm/train_instruct.sbatch \
+  --config configs/smoltalk-small-pretrained.toml \
+  --limit 50000 --name smoltalk-small-pretrained-50k
+
 sbatch --time=04:00:00 slurm/train_instruct.sbatch \
   --config configs/smoltalk-small-pretrained.toml \
   --limit 150000 --name smoltalk-small-pretrained-150k
 ```
 
-Rund 45 Minuten. Ohne `--name` wird der Checkpoint des vorigen Laufs
-überschrieben. Ohne Internet auf dem Rechenknoten `WANDB_MODE=offline` davor.
+Ohne `--config` gilt `configs/smoltalk-small.toml` (Zufallsstart) mit 50k.
+`--limit` gilt je Quelle (`train-*` und `test-*`), die volle Menge sind rund
+500k Gespräche. Ohne `--name` überschreibt jeder Lauf denselben Checkpoint.
+`--time` überschreibt die Voreinstellung im Jobskript. Weitere Optionen sind
+`--seq-len`, `--train-ratio`, `--val-ratio`, `--data` und `--group`.
 
-## 4. Ergebnisse
+## 4. Was trainiert wird
+
+Nur Assistant-Antworten und ihr EOS-Token zählen zum Loss; Rollen-Marker,
+Prompts und Padding sind `-100`. Der Warmstart nutzt `context_length = 1024`,
+damit die GPT-2-Positionsgewichte exakt laden; trainiert wird mit
+`seq_len = 512`. Das ist Full Fine-Tuning, kein LoRA.
+
+## 5. Ergebnisse
 
 ```text
 results/week06/$USER/week6-instruct/<name>-gpus1-job<ID>.json
@@ -46,10 +80,29 @@ checkpoints/<name>-gpus1.pth
 ```
 
 W&B: Projekt `hochschule-offenburg/SOTA_2`. `train/loss` erscheint alle 250
-Schritte, `val/loss` alle 2000. In der JSON-Datei müssen `error` `null` und
-`test_loss` endlich sein.
+Schritte (`train.log_every`), `val/loss` alle 2000 (`train.eval_every`). Ohne
+Internet auf dem Rechenknoten `WANDB_MODE=offline` setzen und später mit
+`uv run wandb sync wandb/offline-run-*` synchronisieren. Im Slurm-Log steht der
+Anfang (Datengrößen) und das Ende (`Ergebnis: ...`); live mit
+`tail -f "$(ls -t logs/sota2-instruct-*.out | head -n 1)"`.
 
-## 5. Wenn etwas fehlt
+Ein Lauf ist erfolgreich, wenn `sacct` `COMPLETED`/`0:0` zeigt, im Log kein
+Traceback steht und in der JSON-Datei `error` `null` sowie `test_loss` und
+`perplexity` endlich sind. `pretrained` enthält den Vergleich vor dem
+Fine-Tuning, `texts` die generierten Beispiele.
 
-Fehlermeldungen, Smokes, W&B, alle Einstellungen und die Auswertung stehen in
-[instruct-tuning.md](instruct-tuning.md).
+## 6. Typische Fehler
+
+| Meldung | Abhilfe |
+|---|---|
+| `Parquet input requires PyArrow` | `uv pip install --python .venv/bin/python pyarrow` |
+| Nach `uv run` ist PyArrow wieder weg | auf dem Cluster `.venv/bin/python` statt `uv run` |
+| `... is not a file or directory` | SmolTalk mit dem `hf download`-Befehl laden |
+| `data/gpt2-small-124M.pth not found` | GPT-2-Gewichte laden (Schritt 1) |
+| `start_from_pretrained needs model.context_length 1024` | `context_length = 1024` in der TOML |
+| `CUDA out of memory` | `--seq-len 256` oder kleinere `batch_size` |
+| `DUE TO TIME LIMIT` | `--time` erhöhen oder `--limit` senken |
+| Nur zwei Punkte im W&B-Dashboard | `train.log_every = 250` setzen |
+| Job endet sofort ohne Log | im Klon abschicken, nicht aus einem anderen Ordner |
+
+Die vollständigen Einstellungen stehen in `configs/smoltalk-small*.toml`.

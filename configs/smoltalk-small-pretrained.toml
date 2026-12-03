@@ -2,7 +2,7 @@
 # GPT-2-Gewichten aus data/gpt2-small-124M.pth statt mit Zufallsgewichten.
 #   sbatch --time=04:00:00 slurm/train_instruct.sbatch \
 #     --config configs/smoltalk-small-pretrained.toml --limit 50000
-# Vorher die Gewichte auf dem Login-Knoten laden, siehe docs/instruct-tuning.md.
+# Vorher die Gewichte auf dem Login-Knoten laden, siehe docs/instruct-quickstart.md.
 # context_length bleibt bei 1024, damit die Positionsgewichte von GPT-2 exakt laden.
 
 name = "smoltalk-small-pretrained"
