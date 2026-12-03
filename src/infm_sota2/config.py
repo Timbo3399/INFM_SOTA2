@@ -35,6 +35,7 @@ class TrainSettings:
     weight_decay: float
     grad_clip: float
     eval_every: int
+    log_every: int  # Zug-Loss ohne Validierung, 0 heißt nur bei der Prüfung
     precision: TrainPrecision
     compile_backend: str | None  # in TOML "none": nicht kompilieren
     fused_adamw: bool
@@ -63,6 +64,7 @@ class RunConfig:
     seed: int
     model_class: str
     evaluate_pretrained: bool
+    start_from_pretrained: bool
     save_checkpoint: bool
     report: bool
     data: DataSettings
@@ -78,6 +80,7 @@ _TOP = {
     "seed": int,
     "model_class": str,
     "evaluate_pretrained": bool,
+    "start_from_pretrained": bool,
     "save_checkpoint": bool,
     "report": bool,
     "data": dict,
@@ -105,6 +108,7 @@ _TRAIN = {
     "weight_decay": float,
     "grad_clip": float,
     "eval_every": int,
+    "log_every": int,
     "precision": str,
     "compile_backend": str,
     "fused_adamw": bool,
@@ -122,17 +126,22 @@ _SEARCH = {"learning_rates": list, "batch_sizes": list, "epochs": int}
 def load_config(path: Path) -> RunConfig:
     with path.open("rb") as file:
         raw = tomllib.load(file)
-    top = _table(raw, "", _TOP, optional={"search"})
+    # Optional, damit bestehende Configs ohne den Warmstart-Schlüssel weiterladen.
+    top = _table(raw, "", _TOP, optional={"search", "start_from_pretrained"})
     data = _table(top["data"], "data.", _DATA, optional={"max_chars"})
     max_chars = data.pop("max_chars", None)
     if max_chars is not None:
         max_chars = _table(max_chars, "data.max_chars.", _MAX_CHARS)
     model = _table(top["model"], "model.", _MODEL)
-    train = _table(top["train"], "train.", _TRAIN)
+    # Optional, damit bestehende Configs weiter nur bei der Prüfung loggen.
+    train = _table(top["train"], "train.", _TRAIN, optional={"log_every"})
+    train.setdefault("log_every", 0)
     generation = _table(top["generation"], "generation.", _GENERATION)
 
     _one_of("model_class", top["model_class"], tuple(MODEL_CLASSES))
     _one_of("train.precision", train["precision"], get_args(TrainPrecision))
+    if train["log_every"] < 0:
+        raise ValueError(f"train.log_every must be >= 0, got {train['log_every']}")
     if train["compile_backend"] == "none":
         train["compile_backend"] = None
     if data["seq_len"] > model["context_length"]:
@@ -155,6 +164,7 @@ def load_config(path: Path) -> RunConfig:
         seed=top["seed"],
         model_class=top["model_class"],
         evaluate_pretrained=top["evaluate_pretrained"],
+        start_from_pretrained=top.get("start_from_pretrained", False),
         save_checkpoint=top["save_checkpoint"],
         report=top["report"],
         data=DataSettings(**data, max_chars=max_chars),

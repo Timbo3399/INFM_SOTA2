@@ -319,3 +319,12 @@ class JobScriptTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Klon", result.stderr)
         self.assertFalse(self.calls.exists(), "srun wurde aufgerufen")
+
+    def test_train_instruct_job_refuses_foreign_directory(self):
+        result = run_bash(
+            [str(SLURM / "train_instruct.sbatch")], self.env, self.foreign
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Klon", result.stderr)
+        self.assertFalse(self.calls.exists(), "srun wurde aufgerufen")

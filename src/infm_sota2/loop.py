@@ -26,25 +26,32 @@ _AUTOCAST_DTYPE = {
 
 
 def batch_loss(model: nn.Module, inputs: Tensor, targets: Tensor) -> Tensor:
-    """Mittlere Cross-Entropy über alle Positionen, in float32 berechnet."""
+    """Mittlere Cross-Entropy über alle Ziele außer ``-100``, in float32."""
     logits = model(inputs)  # (batch, tokens, vocab)
-    return F.cross_entropy(logits.flatten(0, 1).float(), targets.flatten())
+    # -100 markiert Prompt und Padding; Cross-Entropy ignoriert diese Ziele.
+    return F.cross_entropy(
+        logits.flatten(0, 1).float(), targets.flatten(), ignore_index=-100
+    )
 
 
 def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> float:
-    """Mittlerer Loss pro Token über alle Batches von ``loader``."""
+    """Mittlerer Loss pro trainiertem Token über alle Batches von ``loader``."""
     was_training = model.training
     model.eval()
     total_loss = 0.0
     total_tokens = 0
     with torch.no_grad():
         for inputs, targets in loader:
+            # -100 zählt nicht als Token, sonst wäre der Validierungs-Loss zu klein.
+            valid = int((targets != -100).sum().item())
+            if valid == 0:
+                continue
             loss = batch_loss(model, inputs.to(device), targets.to(device))
-            total_loss += loss.item() * targets.numel()
-            total_tokens += targets.numel()
+            total_loss += loss.item() * valid
+            total_tokens += valid
     model.train(was_training)
     if total_tokens == 0:
-        raise ValueError("Loader yielded no batches")
+        raise ValueError("Loader yielded no trainable targets")
     return total_loss / total_tokens
 
 
@@ -69,6 +76,7 @@ def train(
     device: torch.device,
     epochs: int,
     eval_every: int,
+    log_every: int,
     grad_clip: float,
     precision: TrainPrecision,
     checkpoint_path: Path | None,
@@ -85,9 +93,10 @@ def train(
     die Auswertung startet weder Kompilieren noch eine Operation über alle Ränge.
 
     Bei jedem neuen Bestwert wird nach ``checkpoint_path`` gespeichert (falls nicht
-    ``None``). ``log(metrics, step)`` bekommt ``train/loss`` (Mittel seit der letzten
-    Prüfung), ``val/loss``, ``epoch``, ``tokens_seen`` und
-    ``throughput/tokens_per_second`` (dieses Prozesses, ohne die Prüfung).
+    ``None``). ``log(metrics, step)`` bekommt alle ``log_every`` Schritte
+    ``train/loss`` (Mittel seit dem letzten Log), ``epoch``, ``tokens_seen`` und
+    ``throughput/tokens_per_second``; bei der Prüfung zusätzlich ``val/loss``.
+    ``log_every = 0`` loggt nur bei der Prüfung.
     """
     if precision not in get_args(TrainPrecision):
         allowed = ", ".join(get_args(TrainPrecision))
@@ -96,6 +105,8 @@ def train(
         raise ValueError(f"fp16-mixed needs CUDA (GradScaler), got device {device}")
     if eval_every < 1:
         raise ValueError(f"eval_every must be >= 1, got {eval_every}")
+    if log_every < 0:
+        raise ValueError(f"log_every must be >= 0, got {log_every}")
     steps_per_epoch = len(train_loader)
     if steps_per_epoch == 0:
         raise ValueError("Train loader yielded no batches")
@@ -147,6 +158,26 @@ def train(
         interval_tokens = 0
         interval_start = time.perf_counter()
 
+    def log_train(epoch_progress: float) -> None:
+        """Loggt den Zug-Loss zwischen zwei Prüfungen, ohne zu validieren."""
+        nonlocal running_loss, running_steps, interval_tokens, interval_start
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        rate = interval_tokens / (time.perf_counter() - interval_start)
+        log(
+            {
+                "train/loss": running_loss / running_steps,
+                "epoch": epoch_progress,
+                "tokens_seen": tokens_seen,
+                "throughput/tokens_per_second": rate,
+            },
+            step,
+        )
+        running_loss = 0.0
+        running_steps = 0
+        interval_tokens = 0
+        interval_start = time.perf_counter()
+
     model.train()
     for epoch in range(epochs):
         if isinstance(train_loader.sampler, DistributedSampler):
@@ -178,6 +209,9 @@ def train(
             running_steps += 1
             if step % eval_every == 0:
                 check_validation(epoch + (batch_index + 1) / steps_per_epoch)
+            elif log_every and step % log_every == 0:
+                # Prüfschritte loggen schon, sonst gäbe es den Zug-Loss zweimal.
+                log_train(epoch + (batch_index + 1) / steps_per_epoch)
         if running_steps > 0:
             check_validation(epoch + 1.0)
 

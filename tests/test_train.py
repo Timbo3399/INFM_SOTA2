@@ -15,7 +15,12 @@ from infm_sota2.config import RunConfig, TrainSettings, load_config, with_grid
 from infm_sota2.data import TextSplits
 from infm_sota2.env import Environment
 from infm_sota2.loop import TrainResult, evaluate, train
-from infm_sota2.model import GPTModel
+from infm_sota2.model import (
+    GPT2_SMALL_WEIGHTS_SHA256,
+    GPT2_SMALL_WEIGHTS_URL,
+    GPTModel,
+    GPTModelV2,
+)
 from infm_sota2.train import fit, run
 from tests.helpers import MINI_BOOK, TINY_CONFIG, local_env, tiny_model, write_mini_book
 
@@ -159,6 +164,43 @@ class TrainRunTest(TestCase):
         )
         self.assertIsNone(record["error"])
 
+    def test_start_from_pretrained_loads_gpt2_weights(self):
+        # Statt der echten Gewichte ein winziges Modell mit GPT-2-Kontext.
+        self.env.data_dir.mkdir()
+        write_mini_book(self.env.data_dir)
+        tiny = GPTModelV2({**TINY_CONFIG, "vocab_size": 50257, "context_length": 1024})
+        config = replace(
+            step2_config(SMOKE_CPU),
+            start_from_pretrained=True,
+            model={**SMOKE_CPU.model, "context_length": 1024},
+        )
+        weights = self.env.data_dir / "gpt2-small-124M.pth"
+
+        with (
+            mock.patch(
+                "infm_sota2.train.download_weights", return_value=weights
+            ) as download,
+            mock.patch("infm_sota2.train.load_pretrained", return_value=tiny) as load,
+            mock.patch("infm_sota2.train.build_model") as build,
+        ):
+            record = self.run_quietly(config)
+
+        download.assert_called_once_with(
+            GPT2_SMALL_WEIGHTS_URL, GPT2_SMALL_WEIGHTS_SHA256, weights
+        )
+        load.assert_called_once_with(GPTModelV2, config.model, weights, self.env.device)
+        build.assert_not_called()
+        self.assertIsNone(record["error"])
+
+    def test_start_from_pretrained_needs_gpt2_context(self):
+        # Die GPT-2-Positionsgewichte passen nur zum vollen 1024er-Kontext.
+        self.env.data_dir.mkdir()
+        write_mini_book(self.env.data_dir)
+        config = replace(step2_config(SMOKE_CPU), start_from_pretrained=True)
+
+        with self.assertRaisesRegex(ValueError, "context_length"):
+            self.run_quietly(config)
+
     def test_smoke_run_with_bf16_and_compile(self):
         self.env.data_dir.mkdir()
         write_mini_book(self.env.data_dir)
@@ -216,6 +258,7 @@ SETTINGS = TrainSettings(
     weight_decay=0.1,
     grad_clip=1.0,
     eval_every=5,
+    log_every=0,
     precision="fp32",
     compile_backend=None,
     fused_adamw=False,
@@ -276,6 +319,7 @@ class FitTest(FitCase):
             CPU,
             epochs=1,
             eval_every=5,
+            log_every=0,
             grad_clip=1.0,
             precision="fp32",
             checkpoint_path=None,

@@ -53,6 +53,24 @@ class LoadConfigTest(ConfigTestCase):
             with self.subTest(config=path.name):
                 load_config(path)
 
+    def test_smoltalk_config_points_to_parquet_folder(self):
+        config = load_config(CONFIGS / "smoltalk-small.toml")
+
+        self.assertEqual(config.data.file, "smoltalk/data/all")
+        self.assertEqual(config.group, "week6-instruct")
+        self.assertEqual(config.data.seq_len, 256)
+
+    # Der Warmstart-Schlüssel ist optional, bestehende Läufe bleiben beim Zufallsstart.
+    def test_start_from_pretrained_defaults_to_false(self):
+        self.assertFalse(load_config(CONFIGS / "smoke-cpu.toml").start_from_pretrained)
+
+    def test_smoltalk_pretrained_config_starts_from_gpt2(self):
+        config = load_config(CONFIGS / "smoltalk-small-pretrained.toml")
+
+        self.assertTrue(config.start_from_pretrained)
+        self.assertEqual(config.model["context_length"], 1024)
+        self.assertEqual(config.data.seq_len, 512)
+
     def test_model_configs_match_constants(self):
         for file, expected in {
             "lotr-medium.toml": GPT2_MEDIUM_CONFIG,
@@ -108,6 +126,21 @@ class LoadConfigTest(ConfigTestCase):
         text = self.changed('compile_backend = "eager"', 'compile_backend = "none"')
 
         self.assertIsNone(self.load(text).train.compile_backend)
+
+    # Der Log-Schlüssel ist optional, ohne ihn loggt ein Lauf nur bei der Prüfung.
+    def test_log_every_defaults_to_zero(self):
+        self.assertEqual(self.load(SMOKE_CPU).train.log_every, 0)
+
+    def test_log_every_can_be_set(self):
+        text = self.changed("eval_every = 5\n", "eval_every = 5\nlog_every = 250\n")
+
+        self.assertEqual(self.load(text).train.log_every, 250)
+
+    def test_negative_log_every_is_an_error(self):
+        text = self.changed("eval_every = 5\n", "eval_every = 5\nlog_every = -1\n")
+
+        with self.assertRaisesRegex(ValueError, "log_every"):
+            self.load(text)
 
     def test_max_chars_table_is_optional(self):
         table = "\n[data.max_chars]\ntrain = 300\nval = 60\ntest = 60\n"

@@ -62,6 +62,8 @@ desktop.ini
 # --- Experiment-Logs ---
 # logs/: Ausgaben der Slurm-Jobs (logs/%x-%j.out)
 logs/
+# Lokale Smoke-Läufe gehören nicht ins Repo, Job-Ergebnisse schon.
+results/**/*-local.json
 runs/
 wandb/
 mlruns/

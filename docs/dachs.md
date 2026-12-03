@@ -116,6 +116,32 @@ Ohne W&B vor dem Abschicken `export WANDB_MODE=disabled` setzen. `sbatch` gibt d
 uv run wandb sync wandb/offline-run-*
 ```
 
+### SmolTalk für Instruction-Tuning
+
+Die Anleitung zum Loslegen steht in [instruct-quickstart.md](instruct-quickstart.md).
+
+Das Instruction-Tuning braucht PyArrow und den Datensatz SmolTalk, beides auf dem Login-Knoten im eigenen Klon. `uv sync` entfernt PyArrow wieder, dann den ersten Befehl erneut ausführen:
+
+```bash
+uv pip install --python .venv/bin/python pyarrow
+uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk --repo-type dataset --include "data/all/*" --local-dir data/smoltalk
+```
+
+Für echtes Fine-Tuning zusätzlich die GPT-2-Gewichte laden. `.venv/bin/python` statt `uv run`, damit uv nicht synchronisiert und PyArrow entfernt:
+
+```bash
+.venv/bin/python -c "from pathlib import Path; from infm_sota2.model import GPT2_SMALL_WEIGHTS_SHA256, GPT2_SMALL_WEIGHTS_URL, download_weights; download_weights(GPT2_SMALL_WEIGHTS_URL, GPT2_SMALL_WEIGHTS_SHA256, Path('data/gpt2-small-124M.pth'))"
+```
+
+Danach genügt `sbatch slurm/train_instruct.sbatch`. Ohne weitere Angaben trainiert der Job mit `configs/smoltalk-small.toml` auf den ersten 50000 Beispielen, allerdings mit Zufallsgewichten. Ab GPT-2 Small:
+
+```bash
+WANDB_MODE=offline sbatch --time=04:00:00 slurm/train_instruct.sbatch \
+  --config configs/smoltalk-small-pretrained.toml --limit 50000
+```
+
+Mehr Beispiele oder eine andere Konfiguration übergibt man hinter dem Skript, etwa `sbatch slurm/train_instruct.sbatch --limit 100000`. Fehlt PyArrow, SmolTalk oder beim Warmstart die GPT-2-Gewichte, bricht der Job vor dem Training ab und nennt die Befehle oben. Einrichtung, Läufe und Auswertung stehen in [instruct-quickstart.md](instruct-quickstart.md).
+
 ### Daten in einem anderen Ordner
 
 Zeigt die Umgebungsvariable `SOTA2_DATA_DIR` auf einen Ordner, nehmen `setup.sh` und die Jobs ihn statt `data/`. Wer das will, trägt die Variable in `~/.bashrc` ein und führt `setup.sh` noch einmal aus. Der Ordner muss beschreibbar sein, weil `setup.sh` dort das Mini-Buch ablegt. Checkpoints, Logs und Ergebnisse landen immer im eigenen Klon.
@@ -187,6 +213,8 @@ Abgeschickt wird immer aus dem eigenen Klon, weil die Jobs dort Code, `.venv` un
 | Hauptlauf | `sbatch --nodes=2 slurm/train.sbatch --config configs/lotr-small-main.toml` | Nr. 6 |
 | GPT-2 Medium | `sbatch --nodes=2 slurm/train.sbatch --config configs/lotr-medium.toml` | Nr. 7 |
 | GPT-2 Large, optional | `sbatch --nodes=2 slurm/train.sbatch --config configs/lotr-large.toml` | Nr. 8 |
+| Instruction-Tuning mit SmolTalk | `sbatch slurm/train_instruct.sbatch` | |
+| Instruction-Tuning ab GPT-2 Small | `sbatch slurm/train_instruct.sbatch --config configs/smoltalk-small-pretrained.toml --limit 50000` | |
 
 Der Smoke-Lauf braucht nur das Mini-Buch und dauert wenige Minuten. Er ist bestanden, wenn der Job ohne Fehler endet, der Validierungs-Loss sinkt und eine JSON-Datei unter `results/` liegt. Nach jeder Änderung an einem Jobskript läuft er zuerst.
 
@@ -221,6 +249,8 @@ Dann wie immer auf einem Branch committen und einen Pull Request stellen. Auf de
 | Meldung, dass der Ordner kein Klon ist | `sbatch` außerhalb des Klons aufgerufen | erst `cd` in den Klon |
 | Job endet sofort, in `logs/` liegt kein Log | Slurm legt das Log in `logs/` unter dem Ordner an, aus dem der Job kam. Fehlt der Ordner dort, gibt es kein Log. | aus dem Klon abschicken, `setup.sh` legt `logs/` an. `sacct -j <Job-ID>` zeigt den Zustand. |
 | `FileNotFoundError` mit einem Pfad in `data/` | Buchtext fehlt oder `SOTA2_DATA_DIR` zeigt woandershin | Buchtext hochladen, `setup.sh` prüft das |
+| `FileNotFoundError` mit `data/smoltalk` | SmolTalk fehlt | Download-Befehl aus dem Job-Log, siehe oben |
+| `RuntimeError: Parquet input requires PyArrow` | PyArrow fehlt in der `.venv` | `uv pip install --python .venv/bin/python pyarrow` |
 | W&B bricht ab, weil kein API-Key da ist | kein Login auf dem Cluster | `uv run wandb login --verify` oder `export WANDB_MODE=disabled` |
 | `The NVIDIA driver on your system is too old` | Treiber kann kein CUDA 13 | Job 1 zeigt den Treiber, Timo entscheidet über einen anderen CUDA-Index (README, Abschnitt „Versionen“) |
 | `Disk quota exceeded` | Home-Verzeichnis voll | `uv cache clean`, alte Checkpoints löschen |
