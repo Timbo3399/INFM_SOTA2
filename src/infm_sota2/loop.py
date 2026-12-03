@@ -17,6 +17,9 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 from torch.utils.data import DataLoader, DistributedSampler
 
+# Ohne Log und Prüfung schaut die Schleife spätestens so oft nach NaN im Loss
+NAN_CHECK_EVERY = 50
+
 TrainPrecision = Literal["fp32", "fp16-mixed", "bf16-mixed"]
 # fp16 braucht den GradScaler, bf16 hat den Wertebereich von fp32 und kommt ohne aus
 _AUTOCAST_DTYPE = {
@@ -98,7 +101,9 @@ def train(
     ``None``). ``log(metrics, step)`` bekommt alle ``log_every`` Schritte
     ``train/loss`` (Mittel seit dem letzten Log), ``epoch``, ``tokens_seen`` und
     ``throughput/tokens_per_second``; bei der Prüfung zusätzlich ``val/loss``.
-    ``log_every = 0`` loggt nur bei der Prüfung.
+    ``log_every = 0`` loggt nur bei der Prüfung. NaN oder inf im Loss bricht mit
+    ``FloatingPointError`` ab, geprüft beim Loggen, bei der Prüfung und sonst alle
+    ``NAN_CHECK_EVERY`` Schritte, damit die GPU nicht in jedem Schritt wartet.
 
     Ein Schritt summiert die Gradienten aus ``grad_accum_steps`` Mikro-Batches und
     ändert dann einmal die Gewichte. Unter DDP tauscht nur der letzte Mikro-Batch
@@ -129,16 +134,27 @@ def train(
     best_step = -1
     step = 0
     tokens_seen = 0
-    running_loss = 0.0
+    # Summe der Schritt-Losses auf der GPU: .item() in jedem Schritt würde die CPU
+    # warten lassen, bis die GPU fertig ist, statt die nächsten Schritte anzustoßen.
+    running_loss = torch.zeros((), device=device)
     running_steps = 0
     val_losses: list[tuple[int, float]] = []
     interval_rates: list[float] = []
     interval_tokens = 0
     interval_start = time.perf_counter()
 
+    def mean_train_loss() -> float:
+        """Mittlerer Zug-Loss seit dem letzten Log, bricht bei NaN oder inf ab."""
+        value = running_loss.item() / running_steps
+        if not math.isfinite(value):
+            first = step - running_steps + 1
+            raise FloatingPointError(f"Loss is {value} in steps {first} to {step}")
+        return value
+
     def check_validation(epoch_progress: float) -> None:
         nonlocal best_val_loss, best_step, running_loss, running_steps
         nonlocal interval_tokens, interval_start
+        train_loss = mean_train_loss()  # vor dem Checkpoint, der sonst NaN speichert
         if device.type == "cuda":
             torch.cuda.synchronize(device)  # alle Schritte des Intervalls fertig
         rate = interval_tokens / (time.perf_counter() - interval_start)
@@ -147,7 +163,7 @@ def train(
         val_losses.append((step, val_loss))
         log(
             {
-                "train/loss": running_loss / running_steps,
+                "train/loss": train_loss,
                 "val/loss": val_loss,
                 "epoch": epoch_progress,
                 "tokens_seen": tokens_seen,
@@ -155,7 +171,7 @@ def train(
             },
             step,
         )
-        running_loss = 0.0
+        running_loss = torch.zeros((), device=device)
         running_steps = 0
         if val_loss < best_val_loss:
             best_val_loss = val_loss
@@ -173,19 +189,20 @@ def train(
     def log_train(epoch_progress: float) -> None:
         """Loggt den Zug-Loss zwischen zwei Prüfungen, ohne zu validieren."""
         nonlocal running_loss, running_steps, interval_tokens, interval_start
+        train_loss = mean_train_loss()
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         rate = interval_tokens / (time.perf_counter() - interval_start)
         log(
             {
-                "train/loss": running_loss / running_steps,
+                "train/loss": train_loss,
                 "epoch": epoch_progress,
                 "tokens_seen": tokens_seen,
                 "throughput/tokens_per_second": rate,
             },
             step,
         )
-        running_loss = 0.0
+        running_loss = torch.zeros((), device=device)
         running_steps = 0
         interval_tokens = 0
         interval_start = time.perf_counter()
@@ -197,7 +214,6 @@ def train(
         batches = iter(train_loader)
         for batch_index in range(steps_per_epoch):
             optimizer.zero_grad(set_to_none=True)
-            step_loss = 0.0
             for micro in range(grad_accum_steps):
                 inputs, targets = next(batches)
                 inputs, targets = inputs.to(device), targets.to(device)
@@ -212,11 +228,8 @@ def train(
                         enabled=autocast_dtype is not None,
                     ):
                         loss = batch_loss(model, inputs, targets)
-                    loss_value = loss.item()  # einziger GPU-Sync pro Mikro-Batch
-                    if not math.isfinite(loss_value):
-                        raise FloatingPointError(f"Loss is {loss_value} at step {step}")
                     scaler.scale(loss / grad_accum_steps).backward()
-                step_loss += loss_value / grad_accum_steps
+                running_loss += loss.detach() / grad_accum_steps
                 tokens_seen += targets.numel()
                 interval_tokens += targets.numel()
 
@@ -226,13 +239,14 @@ def train(
             scaler.update()
 
             step += 1
-            running_loss += step_loss
             running_steps += 1
             if step % eval_every == 0:
                 check_validation(epoch + (batch_index + 1) / steps_per_epoch)
             elif log_every and step % log_every == 0:
                 # Prüfschritte loggen schon, sonst gäbe es den Zug-Loss zweimal.
                 log_train(epoch + (batch_index + 1) / steps_per_epoch)
+            elif step % NAN_CHECK_EVERY == 0:
+                mean_train_loss()  # nur prüfen, nicht loggen
         if running_steps > 0:
             check_validation(epoch + 1.0)
 

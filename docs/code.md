@@ -41,6 +41,7 @@ Was der Code tut, damit die GPUs auf dem Cluster möglichst wenig warten:
 
 - **bf16-Gradienten zwischen den GPUs:** Ab zwei GPUs und mit `precision = "bf16-mixed"` tauscht DDP die Gradienten als bf16 statt fp32 aus (`train.compress_gradients`). Das halbiert die Daten pro Schritt über InfiniBand. fp32-Läufe bleiben genau.
 - **Gradient Accumulation:** `grad_accum_steps` unter `[train]` (optional, Default 1) teilt jeden Schritt in Mikro-Batches. `batch_size` bleibt die Gesamt-Batchgröße, pro GPU und Mikro-Batch sind es `batch_size / (GPUs · grad_accum_steps)` Fenster. DDP tauscht die Gradienten nur nach dem letzten Mikro-Batch aus (`no_sync`). So gehen große Batches auch dann, wenn sie nicht in den GPU-Speicher passen, und es gibt weniger Austausch zwischen den Knoten.
+- **Kein GPU-Sync pro Schritt:** Die Schleife summiert den Loss auf der GPU und holt ihn nur beim Loggen, bei der Prüfung und sonst alle 50 Schritte (`loop.NAN_CHECK_EVERY`). Dazwischen kann die CPU schon die nächsten Schritte anstoßen. NaN im Loss bricht deshalb nicht sofort ab, sondern spätestens dort, und immer vor dem nächsten Checkpoint.
 
 ## Befehle
 

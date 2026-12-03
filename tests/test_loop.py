@@ -183,8 +183,22 @@ class TrainTest(TestCase):
         self.assertEqual(result.best_step, self.logs[logged.index(min(logged))][1])
 
     def test_non_finite_loss_raises(self):
-        with self.assertRaisesRegex(FloatingPointError, "step 0"):
+        # Geprüft wird erst bei der Prüfung nach Schritt 2, ohne Sync pro Schritt
+        with self.assertRaisesRegex(FloatingPointError, "steps 1 to 2"):
             self.run_train(NanModel())
+
+    def test_non_finite_loss_raises_before_checkpoint(self):
+        with self.assertRaises(FloatingPointError):
+            self.run_train(NanModel(), checkpoint_path=self.checkpoint)
+
+        self.assertFalse(self.checkpoint.exists())
+
+    def test_non_finite_loss_is_found_without_log_or_check(self):
+        # 64 Fenster / Batch 1 = 64 Schritte, Prüfung erst am Ende der Epoche
+        with self.assertRaisesRegex(FloatingPointError, "steps 1 to 50"):
+            self.run_train(
+                NanModel(), train_loader=pattern_loader(64, 1), eval_every=1000
+            )
 
     def test_fp16_mixed_requires_cuda(self):
         with self.assertRaisesRegex(ValueError, "CUDA"):
