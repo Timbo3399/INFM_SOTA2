@@ -39,6 +39,9 @@ class TrainSettings:
     precision: TrainPrecision
     compile_backend: str | None  # in TOML "none": nicht kompilieren
     fused_adamw: bool
+    # Mikro-Batches pro Optimierungsschritt. batch_size bleibt die Gesamt-Batchgröße,
+    # pro GPU und Mikro-Batch also batch_size / (GPUs · grad_accum_steps).
+    grad_accum_steps: int = 1
 
 
 @dataclass(frozen=True)
@@ -112,6 +115,7 @@ _TRAIN = {
     "precision": str,
     "compile_backend": str,
     "fused_adamw": bool,
+    "grad_accum_steps": int,
 }
 _GENERATION = {
     "prompt": str,
@@ -134,14 +138,21 @@ def load_config(path: Path) -> RunConfig:
         max_chars = _table(max_chars, "data.max_chars.", _MAX_CHARS)
     model = _table(top["model"], "model.", _MODEL)
     # Optional, damit bestehende Configs weiter nur bei der Prüfung loggen.
-    train = _table(top["train"], "train.", _TRAIN, optional={"log_every"})
+    train = _table(
+        top["train"], "train.", _TRAIN, optional={"log_every", "grad_accum_steps"}
+    )
     train.setdefault("log_every", 0)
+    train.setdefault("grad_accum_steps", 1)
     generation = _table(top["generation"], "generation.", _GENERATION)
 
     _one_of("model_class", top["model_class"], tuple(MODEL_CLASSES))
     _one_of("train.precision", train["precision"], get_args(TrainPrecision))
     if train["log_every"] < 0:
         raise ValueError(f"train.log_every must be >= 0, got {train['log_every']}")
+    if train["grad_accum_steps"] < 1:
+        raise ValueError(
+            f"train.grad_accum_steps must be >= 1, got {train['grad_accum_steps']}"
+        )
     if train["compile_backend"] == "none":
         train["compile_backend"] = None
     if data["seq_len"] > model["context_length"]:

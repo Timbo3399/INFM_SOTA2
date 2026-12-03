@@ -85,6 +85,7 @@ class TrainTest(TestCase):
             "val_loader": pattern_loader(4, 4),
             "device": CPU,
             "epochs": 1,
+            "grad_accum_steps": 1,
             "eval_every": 2,
             "log_every": 0,
             "grad_clip": 1.0,
@@ -241,6 +242,33 @@ class TrainTest(TestCase):
         self.assertIsNone(only_end.tokens_per_second)
         assert every_step.tokens_per_second is not None
         self.assertGreater(every_step.tokens_per_second, 0)
+
+    def test_accumulation_matches_one_large_batch(self):
+        # Zwei Mikro-Batches mit 2 Fenstern ergeben denselben Schritt wie Batch 4.
+        # Ohne QKV-Bias: Der Key-Bias hat Gradient null, AdamW macht aus dem
+        # Rundungsrauschen darin volle Updates (siehe test_ddp.py).
+        accumulated = tiny_model(seed=123, qkv_bias=False)
+        large = tiny_model(seed=123, qkv_bias=False)
+
+        result = self.run_train(
+            accumulated,
+            optimizer=torch.optim.AdamW(accumulated.parameters(), lr=1e-2),
+            train_loader=pattern_loader(16, 2),
+            grad_accum_steps=2,
+        )
+        self.run_train(large)
+
+        self.assertEqual(result.steps, 4)
+        self.assertEqual(result.tokens_seen, 16 * 8)
+        for (key, value), other in zip(
+            accumulated.state_dict().items(), large.state_dict().values(), strict=True
+        ):
+            with self.subTest(key=key):
+                self.assertTrue(torch.allclose(value, other, atol=1e-6))
+
+    def test_too_few_batches_for_accumulation_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "grad_accum_steps"):
+            self.run_train(tiny_model(seed=123), grad_accum_steps=5)
 
     def test_val_losses_match_logged_losses(self):
         result = self.run_train(tiny_model(seed=123), epochs=2)

@@ -3,6 +3,7 @@
 Alle Hyperparameter kommen vom Aufrufer, es gibt bewusst keine Default-Werte.
 """
 
+import contextlib
 import math
 import statistics
 import time
@@ -75,6 +76,7 @@ def train(
     val_loader: DataLoader,
     device: torch.device,
     epochs: int,
+    grad_accum_steps: int,
     eval_every: int,
     log_every: int,
     grad_clip: float,
@@ -97,6 +99,11 @@ def train(
     ``train/loss`` (Mittel seit dem letzten Log), ``epoch``, ``tokens_seen`` und
     ``throughput/tokens_per_second``; bei der Prüfung zusätzlich ``val/loss``.
     ``log_every = 0`` loggt nur bei der Prüfung.
+
+    Ein Schritt summiert die Gradienten aus ``grad_accum_steps`` Mikro-Batches und
+    ändert dann einmal die Gewichte. Unter DDP tauscht nur der letzte Mikro-Batch
+    die Gradienten aus. Reste einer Epoche, die keinen ganzen Schritt füllen,
+    fallen weg. Der Loss eines Schritts ist das Mittel seiner Mikro-Batches.
     """
     if precision not in get_args(TrainPrecision):
         allowed = ", ".join(get_args(TrainPrecision))
@@ -107,9 +114,14 @@ def train(
         raise ValueError(f"eval_every must be >= 1, got {eval_every}")
     if log_every < 0:
         raise ValueError(f"log_every must be >= 0, got {log_every}")
-    steps_per_epoch = len(train_loader)
+    if grad_accum_steps < 1:
+        raise ValueError(f"grad_accum_steps must be >= 1, got {grad_accum_steps}")
+    steps_per_epoch = len(train_loader) // grad_accum_steps
     if steps_per_epoch == 0:
-        raise ValueError("Train loader yielded no batches")
+        raise ValueError(
+            f"Train loader yielded {len(train_loader)} batches, "
+            f"fewer than grad_accum_steps {grad_accum_steps}"
+        )
 
     autocast_dtype = _AUTOCAST_DTYPE[precision]
     scaler = torch.amp.GradScaler(device.type, enabled=precision == "fp16-mixed")
@@ -182,30 +194,39 @@ def train(
     for epoch in range(epochs):
         if isinstance(train_loader.sampler, DistributedSampler):
             train_loader.sampler.set_epoch(epoch)  # sonst jede Epoche gleich
-        for batch_index, (inputs, targets) in enumerate(train_loader):
-            inputs, targets = inputs.to(device), targets.to(device)
-            # fp32: autocast aus, wie bisher mit use_amp=False
-            with torch.autocast(
-                device_type=device.type,
-                dtype=torch.float16 if autocast_dtype is None else autocast_dtype,
-                enabled=autocast_dtype is not None,
-            ):
-                loss = batch_loss(model, inputs, targets)
-            loss_value = loss.item()  # einziger GPU-Sync pro Schritt
-            if not math.isfinite(loss_value):
-                raise FloatingPointError(f"Loss is {loss_value} at step {step}")
-
+        batches = iter(train_loader)
+        for batch_index in range(steps_per_epoch):
             optimizer.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward()
+            step_loss = 0.0
+            for micro in range(grad_accum_steps):
+                inputs, targets = next(batches)
+                inputs, targets = inputs.to(device), targets.to(device)
+                # Nur der letzte Mikro-Batch tauscht unter DDP die Gradienten aus
+                with _gradient_sync(model, micro == grad_accum_steps - 1):
+                    # fp32: autocast aus, wie bisher mit use_amp=False
+                    with torch.autocast(
+                        device_type=device.type,
+                        dtype=torch.float16
+                        if autocast_dtype is None
+                        else autocast_dtype,
+                        enabled=autocast_dtype is not None,
+                    ):
+                        loss = batch_loss(model, inputs, targets)
+                    loss_value = loss.item()  # einziger GPU-Sync pro Mikro-Batch
+                    if not math.isfinite(loss_value):
+                        raise FloatingPointError(f"Loss is {loss_value} at step {step}")
+                    scaler.scale(loss / grad_accum_steps).backward()
+                step_loss += loss_value / grad_accum_steps
+                tokens_seen += targets.numel()
+                interval_tokens += targets.numel()
+
             scaler.unscale_(optimizer)
             nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             scaler.step(optimizer)
             scaler.update()
 
             step += 1
-            tokens_seen += targets.numel()
-            interval_tokens += targets.numel()
-            running_loss += loss_value
+            running_loss += step_loss
             running_steps += 1
             if step % eval_every == 0:
                 check_validation(epoch + (batch_index + 1) / steps_per_epoch)
@@ -224,6 +245,19 @@ def train(
         statistics.median(measured) if measured else None,
         tuple(val_losses),
     )
+
+
+def _gradient_sync(
+    model: nn.Module, sync: bool
+) -> contextlib.AbstractContextManager[object]:
+    """Unter DDP ohne Austausch der Gradienten, außer wenn ``sync`` gilt.
+
+    Ein kompiliertes Modell reicht ``no_sync`` an das DDP-Modell darin weiter.
+    """
+    no_sync = getattr(model, "no_sync", None)
+    if sync or no_sync is None:
+        return contextlib.nullcontext()
+    return no_sync()
 
 
 def save_checkpoint(path: Path, model: nn.Module, metadata: dict[str, object]) -> None:

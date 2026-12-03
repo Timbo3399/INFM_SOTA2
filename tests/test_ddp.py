@@ -39,7 +39,13 @@ SETTINGS = TrainSettings(
 )
 
 
-def train_once(base: Path, data_dir: Path, rank: int, world_size: int) -> None:
+def train_once(
+    base: Path,
+    data_dir: Path,
+    rank: int,
+    world_size: int,
+    settings: TrainSettings = SETTINGS,
+) -> None:
     """Trainiert wie ein Prozess unter torchrun und speichert die Gewichte danach."""
     base.mkdir(parents=True, exist_ok=True)
     env = replace(local_env(base), rank=rank, world_size=world_size)
@@ -57,7 +63,7 @@ def train_once(base: Path, data_dir: Path, rank: int, world_size: int) -> None:
     # und das Rauschen hängt bei DDP von der Reihenfolge der Summen ab.
     model = tiny_model(seed=1, vocab_size=50257, qkv_bias=False)
     with redirect_stdout(io.StringIO()):
-        fit(env, model, data, SETTINGS, 1, "ddp", "tests", "best.pth", {"test": True})
+        fit(env, model, data, settings, 1, "ddp", "tests", "best.pth", {"test": True})
     torch.save(model.state_dict(), base / "final.pt")
 
 
@@ -70,6 +76,11 @@ def worker(rank: int, root: str) -> None:
     )
     try:
         train_once(folder / f"rank{rank}", folder / "data", rank, WORLD_SIZE)
+        # Dieselbe Gesamt-Batchgröße 8 als 2 GPUs mal 2 Mikro-Batches mal 2 Fenster
+        accumulated = replace(SETTINGS, grad_accum_steps=2)
+        train_once(
+            folder / f"accum{rank}", folder / "data", rank, WORLD_SIZE, accumulated
+        )
         smoke_run(folder / f"smoke{rank}", folder / "data", rank, WORLD_SIZE)
     finally:
         dist.destroy_process_group()
@@ -122,6 +133,14 @@ class DistributedDataParallelTest(unittest.TestCase):
         for key, value in single.items():
             with self.subTest(key=key):
                 self.assertTrue(torch.allclose(ddp[key], value, atol=1e-5))
+
+    def test_accumulation_on_two_processes_matches_one_process(self):
+        accumulated = torch.load(self.root / "accum0" / "final.pt", weights_only=True)
+        single = torch.load(self.root / "single" / "final.pt", weights_only=True)
+
+        for key, value in single.items():
+            with self.subTest(key=key):
+                self.assertTrue(torch.allclose(accumulated[key], value, atol=1e-5))
 
     def test_only_rank_zero_writes_checkpoint(self):
         rank0 = self.root / "rank0" / "checkpoints"

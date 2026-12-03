@@ -142,6 +142,25 @@ class LoadConfigTest(ConfigTestCase):
         with self.assertRaisesRegex(ValueError, "log_every"):
             self.load(text)
 
+    # Ohne den Schlüssel bleibt es bei einem Mikro-Batch pro Schritt.
+    def test_grad_accum_steps_defaults_to_one(self):
+        self.assertEqual(self.load(SMOKE_CPU).train.grad_accum_steps, 1)
+
+    def test_grad_accum_steps_can_be_set(self):
+        text = self.changed(
+            "eval_every = 5\n", "eval_every = 5\ngrad_accum_steps = 4\n"
+        )
+
+        self.assertEqual(self.load(text).train.grad_accum_steps, 4)
+
+    def test_grad_accum_steps_below_one_is_an_error(self):
+        text = self.changed(
+            "eval_every = 5\n", "eval_every = 5\ngrad_accum_steps = 0\n"
+        )
+
+        with self.assertRaisesRegex(ValueError, "grad_accum_steps"):
+            self.load(text)
+
     def test_max_chars_table_is_optional(self):
         table = "\n[data.max_chars]\ntrain = 300\nval = 60\ntest = 60\n"
         text = self.changed("seq_len = 32\n", "seq_len = 32\n" + table)

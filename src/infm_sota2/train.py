@@ -212,14 +212,17 @@ def fit(
     ``env.checkpoint_dir``. ``wandb_config`` geht in den W&B-Run, damit
     nachvollziehbar ist, womit er lief.
     """
-    if settings.batch_size % env.world_size != 0:
+    micro_batches = env.world_size * settings.grad_accum_steps
+    if settings.batch_size % micro_batches != 0:
         raise ValueError(
             f"batch_size {settings.batch_size} is not divisible by "
-            f"world_size {env.world_size}"
+            f"world_size {env.world_size} * grad_accum_steps "
+            f"{settings.grad_accum_steps}"
         )
     if settings.fused_adamw and env.device.type != "cuda":
         raise ValueError(f"fused AdamW needs CUDA, got device {env.device}")
-    local_batch_size = settings.batch_size // env.world_size
+    # Fenster pro GPU und Mikro-Batch; ein Optimierungsschritt sieht batch_size
+    local_batch_size = settings.batch_size // micro_batches
     train_loader = data.train_loader(local_batch_size, seed, env.rank, env.world_size)
 
     # Wie PyTorch es empfiehlt: erst DDP, dann compile. Ein einzelner Prozess
@@ -262,7 +265,8 @@ def fit(
         config={
             **wandb_config,
             "world_size": env.world_size,
-            "batch_size_per_process": local_batch_size,
+            "batch_size_per_process": local_batch_size * settings.grad_accum_steps,
+            "micro_batch_size": local_batch_size,
         },
     )
     checkpoint_path = (
@@ -288,6 +292,7 @@ def fit(
         data.loader("val", settings.batch_size),
         env.device,
         epochs=settings.epochs,
+        grad_accum_steps=settings.grad_accum_steps,
         eval_every=settings.eval_every,
         log_every=settings.log_every,
         grad_clip=settings.grad_clip,

@@ -318,6 +318,7 @@ class FitTest(FitCase):
             self.data.loader("val", 4),
             CPU,
             epochs=1,
+            grad_accum_steps=1,
             eval_every=5,
             log_every=0,
             grad_clip=1.0,
@@ -370,6 +371,24 @@ class FitOptionsTest(FitCase):
 
         # Batch 4 pro Prozess, Seed 1, Rang 0 von 1
         loader.assert_called_once_with(self.data, 4, 1, 0, 1)
+
+    def test_fit_loads_micro_batches_for_accumulation(self):
+        original = TextSplits.train_loader
+        settings = replace(SETTINGS, grad_accum_steps=2)
+
+        with mock.patch.object(
+            TextSplits, "train_loader", autospec=True, side_effect=original
+        ) as loader:
+            self.fit(tiny_model(seed=1, vocab_size=50257), None, settings=settings)
+
+        # Batch 4 in zwei Mikro-Batches zu je 2 Fenstern
+        loader.assert_called_once_with(self.data, 2, 1, 0, 1)
+
+    def test_batch_size_must_divide_accumulation(self):
+        settings = replace(SETTINGS, grad_accum_steps=3)
+
+        with self.assertRaisesRegex(ValueError, "grad_accum_steps"):
+            self.fit(tiny_model(seed=1, vocab_size=50257), None, settings=settings)
 
     def test_batch_size_must_divide_world_size(self):
         env = replace(self.env, world_size=3)
