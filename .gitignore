@@ -60,6 +60,10 @@ desktop.ini
 .idea/
 
 # --- Experiment-Logs ---
+# logs/: Ausgaben der Slurm-Jobs (logs/%x-%j.out)
+logs/
+# Lokale Smoke-Läufe gehören nicht ins Repo, Job-Ergebnisse schon.
+results/**/*-local.json
 runs/
 wandb/
 mlruns/
@@ -68,8 +72,9 @@ slurm-*.out
 slurm-*.err
 .coverage
 
-# --- Ausnahmen für Paket-Code: Unterordner in src/ dürfen data/, models/, checkpoints/ heißen ---
+# --- Ausnahmen für Paket-Code: Unterordner in src/ und old/ dürfen data/, models/, checkpoints/ heißen ---
 !src/**/data/
+!old/**/data/
 !src/**/models/
 !src/**/checkpoints/
 

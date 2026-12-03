@@ -1,0 +1,50 @@
+# Instruction-Tuning von GPT-2 Small auf SmolTalk.
+#   uv run --with pyarrow python scripts/train_instruct.py \
+#     --config configs/smoltalk-small.toml --data smoltalk/data/all --limit 50000
+# Der Datensatz liegt als Parquet unter data/smoltalk/data/all/ (train-* und test-*).
+# Die Buchfelder in [data] bleiben leer, weil train_instruct.py die Daten selbst baut.
+# Deshalb diese Datei nur über scripts/train_instruct.py starten, nicht über train.
+
+name = "smoltalk-small"
+group = "week6-instruct"
+seed = 123
+model_class = "GPTModelV2"
+evaluate_pretrained = false
+save_checkpoint = true
+report = true
+
+[data]
+file = "smoltalk/data/all"
+start_line = ""  # ungenutzt beim Instruction-Tuning
+end_line = ""
+book_title = ""
+train_ratio = 0.9
+val_ratio = 0.05
+seq_len = 256
+
+[model]  # GPT-2 Small mit 256 Tokens Kontext wie in Woche 4
+vocab_size = 50257
+context_length = 256
+emb_dim = 768
+n_heads = 12
+n_layers = 12
+drop_rate = 0.1
+qkv_bias = true
+
+[train]
+batch_size = 8
+learning_rate = 4e-4
+epochs = 1
+weight_decay = 0.1
+grad_clip = 1.0
+eval_every = 500
+precision = "bf16-mixed"
+compile_backend = "inductor"
+fused_adamw = true
+
+[generation]
+prompt = "### User:\nExplain what a token is.\n\n### Assistant:\n"
+samples = 3
+max_new_tokens = 40
+temperature = 0.8
+top_k = 40

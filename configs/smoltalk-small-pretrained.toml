@@ -1,0 +1,52 @@
+# Instruction-Tuning von GPT-2 Small auf SmolTalk. Das Modell startet mit den
+# GPT-2-Gewichten aus data/gpt2-small-124M.pth statt mit Zufallsgewichten.
+#   sbatch --time=04:00:00 slurm/train_instruct.sbatch \
+#     --config configs/smoltalk-small-pretrained.toml --limit 50000
+# Vorher die Gewichte auf dem Login-Knoten laden, siehe docs/instruct-quickstart.md.
+# context_length bleibt bei 1024, damit die Positionsgewichte von GPT-2 exakt laden.
+
+name = "smoltalk-small-pretrained"
+group = "week6-instruct"
+seed = 123
+model_class = "GPTModelV2"
+start_from_pretrained = true
+evaluate_pretrained = true  # zeigt GPT-2 vor dem Fine-Tuning als Vergleich
+save_checkpoint = true
+report = true
+
+[data]
+file = "smoltalk/data/all"
+start_line = ""  # ungenutzt beim Instruction-Tuning
+end_line = ""
+book_title = ""
+train_ratio = 0.9
+val_ratio = 0.01  # rund 1 % des Trainingsanteils, damit die Evaluation kurz bleibt
+seq_len = 512
+
+[model]  # GPT-2 Small mit vollem Kontext für die Pretrained-Gewichte
+vocab_size = 50257
+context_length = 1024
+emb_dim = 768
+n_heads = 12
+n_layers = 12
+drop_rate = 0.1
+qkv_bias = true
+
+[train]
+batch_size = 16
+learning_rate = 5e-5
+epochs = 1
+weight_decay = 0.01
+grad_clip = 1.0
+eval_every = 2000
+log_every = 250  # Zug-Loss alle 250 Schritte, Validierung bleibt bei 2000
+precision = "bf16-mixed"
+compile_backend = "inductor"
+fused_adamw = true
+
+[generation]
+prompt = "### User:\nExplain what a token is.\n\n### Assistant:\n"
+samples = 3
+max_new_tokens = 60
+temperature = 0.8
+top_k = 40

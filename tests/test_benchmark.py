@@ -1,10 +1,25 @@
+import io
+import json
 import math
-from unittest import TestCase
+import os
+import tempfile
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import TestCase, mock
 
 import torch
 from torch import nn
 
-from infm_sota2.benchmark import Benchmark, Variant, flops_per_token, peak_tflops
+from infm_sota2.benchmark import (
+    SCAN_BATCH_SIZES,
+    Benchmark,
+    Variant,
+    batch_scan,
+    flops_per_token,
+    main,
+    peak_tflops,
+    slide20_variants,
+)
 from infm_sota2.model import GPTModel, GPTModelV2
 from tests.helpers import TINY_CONFIG, tiny_model
 
@@ -118,3 +133,105 @@ class BenchmarkTest(TestCase):
     def test_fp16_needs_cuda(self):
         with self.assertRaisesRegex(ValueError, "CUDA"):
             self.bench.run(Variant("V1 fp16", GPTModel, "fp16-mixed", "auto", None))
+
+
+class Slide20VariantsTest(TestCase):
+    def test_slide20_variants_match_week5(self):
+        # fp16-mixed statt bf16-mixed, damit sich die übergebene Präzision von
+        # der festen bf16 bei Nr. 3 unterscheidet
+        variants = slide20_variants("fp16-mixed", "eager")
+
+        self.assertEqual(
+            [v.name for v in variants],
+            [
+                "1 Ausgangsstand",
+                "2 16 Bit mit autocast",
+                "3 16 Bit, ganzes Modell",
+                "4 torch.nn ohne Flash",
+                "5 torch.nn mit Flash",
+                "6 torch.compile",
+            ],
+        )
+        self.assertEqual(
+            [v.model_cls for v in variants], [GPTModel] * 3 + [GPTModelV2] * 3
+        )
+        self.assertEqual(
+            [v.precision for v in variants],
+            ["fp32", "fp16-mixed", "bf16", "fp16-mixed", "fp16-mixed", "fp16-mixed"],
+        )
+        self.assertEqual(
+            [v.attention for v in variants],
+            ["auto", "auto", "auto", "math", "auto", "auto"],
+        )
+        self.assertEqual([v.compile_backend for v in variants], [None] * 5 + ["eager"])
+
+
+class OutOfMemoryFromBatch4(nn.Module):
+    """Tut so, als reiche der GPU-Speicher ab Batch 4 nicht mehr."""
+
+    def __init__(self, config):
+        super().__init__()
+        self.inner = GPTModel(config)
+
+    def forward(self, in_idx):
+        if in_idx.shape[0] >= 4:
+            raise torch.OutOfMemoryError("CUDA out of memory (simuliert)")
+        return self.inner(in_idx)
+
+
+def scan(variant: Variant, batch_sizes: tuple[int, ...]):
+    return batch_scan(TINY_CONFIG, 8, batch_sizes, variant, 1, 1, CPU, 1)
+
+
+class BatchScanTest(TestCase):
+    def test_scan_sizes_from_spec(self):
+        self.assertEqual(SCAN_BATCH_SIZES, (8, 16, 32, 64, 128, 256, 512))
+
+    def test_batch_scan_stops_after_first_error(self):
+        variant = Variant("OOM ab 4", OutOfMemoryFromBatch4, "fp32", "auto", None)
+
+        results = scan(variant, (2, 4, 8))
+
+        self.assertEqual([batch for batch, _ in results], [2, 4])
+        self.assertIsNone(results[0][1].error)
+        self.assertEqual(results[1][1].error, "zu wenig Speicher")
+
+    def test_batch_scan_compiles_fresh_for_each_batch_size(self):
+        # Sonst sammelt torch.compile pro Batchgröße eine Kompilierung an, und nach
+        # dem Limit liefen spätere Batchgrößen still ohne compile
+        compiled = Variant("compile", GPTModelV2, "fp32", "auto", "eager")
+        plain = Variant("ohne compile", GPTModelV2, "fp32", "auto", None)
+
+        with mock.patch("torch.compiler.reset", wraps=torch.compiler.reset) as reset:
+            scan(compiled, (2, 4))
+            compiled_resets = reset.call_count
+            scan(plain, (2, 4))
+
+        self.assertEqual(compiled_resets, 2)
+        self.assertEqual(reset.call_count, 2)
+
+
+class BenchmarkMainTest(TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_cwd = Path.cwd()
+        os.chdir(self.tmp.name)
+
+    def tearDown(self):
+        os.chdir(self.old_cwd)
+        self.tmp.cleanup()
+
+    def test_benchmark_smoke_writes_json(self):
+        with redirect_stdout(io.StringIO()):
+            main(["--smoke"])
+
+        files = list(Path(self.tmp.name).glob("results/week06/*/benchmark/*.json"))
+        self.assertEqual(len(files), 1, files)
+        record = json.loads(files[0].read_text(encoding="utf-8"))
+        self.assertEqual(len(record["variants"]), 6)
+        for row in record["variants"]:
+            with self.subTest(variant=row["variant"]):
+                self.assertIsNone(row["error"])
+        self.assertEqual([row["batch_size"] for row in record["batch_scan"]], [2, 4])
+        self.assertIn("settings", record)
+        self.assertIn("environment", record)
