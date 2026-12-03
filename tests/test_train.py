@@ -11,7 +11,13 @@ from unittest import TestCase, mock
 
 import torch
 
-from infm_sota2.config import RunConfig, TrainSettings, load_config, with_grid
+from infm_sota2.config import (
+    HuggingFaceSettings,
+    RunConfig,
+    TrainSettings,
+    load_config,
+    with_grid,
+)
 from infm_sota2.data import TextSplits
 from infm_sota2.env import Environment
 from infm_sota2.loop import TrainResult, evaluate, train
@@ -22,7 +28,14 @@ from infm_sota2.model import (
     GPTModelV2,
 )
 from infm_sota2.train import compress_gradients, fit, run
-from tests.helpers import MINI_BOOK, TINY_CONFIG, local_env, tiny_model, write_mini_book
+from tests.helpers import (
+    MINI_BOOK,
+    TINY_CONFIG,
+    fake_datasets,
+    local_env,
+    tiny_model,
+    write_mini_book,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 SMOKE_CPU = load_config(ROOT / "configs" / "smoke-cpu.toml")
@@ -102,6 +115,27 @@ class TrainRunTest(TestCase):
         self.assertEqual(set(record), keys)
         self.assertLessEqual(
             {"world_size", "gpu", "git_commit"}, set(record["environment"])
+        )
+
+    def test_run_reads_hugging_face_data_instead_of_book(self):
+        # Kein Buch im Datenordner: Der Lauf darf es auch nicht brauchen
+        stories = [f"Sentence number {i} is a short story." for i in range(300)]
+        module = fake_datasets(stories)
+        hub = HuggingFaceSettings("user/stories", None, "train", "text")
+        config = step2_config(SMOKE_CPU)
+        config = replace(
+            config,
+            data=replace(config.data, file="", huggingface=hub),
+            train=replace(config.train, epochs=1),
+        )
+
+        with mock.patch.dict("sys.modules", {"datasets": module}):
+            record = self.run_quietly(config)
+
+        self.assertEqual(module.calls, [("user/stories", None, "train")])
+        self.assertIsNone(record["error"])
+        self.assertEqual(
+            record["config"]["data"]["huggingface"]["path"], "user/stories"
         )
 
     def test_missing_book_names_path_and_hint(self):

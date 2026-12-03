@@ -2,6 +2,7 @@
 das selbst geschriebene Mini-Buch aus dem Paket und eine lokale Umgebung."""
 
 from pathlib import Path
+from types import ModuleType
 
 import torch
 from torch.utils.data import DataLoader, TensorDataset
@@ -13,6 +14,7 @@ from infm_sota2.model import GPTModel
 __all__ = [
     "MINI_BOOK",
     "TINY_CONFIG",
+    "fake_datasets",
     "local_env",
     "pattern_loader",
     "tiny_model",
@@ -54,3 +56,33 @@ def local_env(base_dir: Path) -> Environment:
         rank=0,
         world_size=1,
     )
+
+
+class FakeDataset:
+    """Das Nötigste von ``datasets.Dataset``: Spaltennamen und eine Spalte."""
+
+    def __init__(self, columns: dict[str, list[str]]) -> None:
+        self.columns = columns
+        self.column_names = list(columns)
+
+    def __getitem__(self, column: str) -> list[str]:
+        return self.columns[column]
+
+
+class FakeDatasetsModule(ModuleType):
+    """Ersatz für das Paket ``datasets``: ``load_dataset`` liefert ``documents``
+    in der Spalte ``column`` und merkt sich seine Argumente in ``calls``."""
+
+    def __init__(self, documents: list[str], column: str) -> None:
+        super().__init__("datasets")
+        self.documents = documents
+        self.column = column
+        self.calls: list[tuple[str, str | None, str]] = []
+
+    def load_dataset(self, path: str, name: str | None, split: str) -> FakeDataset:
+        self.calls.append((path, name, split))
+        return FakeDataset({self.column: self.documents})
+
+
+def fake_datasets(documents: list[str], column: str = "text") -> FakeDatasetsModule:
+    return FakeDatasetsModule(documents, column)

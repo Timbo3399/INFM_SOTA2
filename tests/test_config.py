@@ -197,3 +197,58 @@ class JsonTest(ConfigTestCase):
 
         self.assertEqual(record["train"]["learning_rate"], 1e-2)
         self.assertEqual(record["search"]["batch_sizes"], [8, 32, 128])
+
+
+HUB = """
+[data.huggingface]
+path = "roneneldan/TinyStories"
+split = "train[:100]"
+text_column = "text"
+"""
+BOOK_KEYS = (
+    'file = "mini-book.txt"  # schreibt bash slurm/setup.sh\n'
+    'start_line = "PROLOGUE"\n'
+    'end_line = "APPENDIX A"\n'
+    'book_title = "THE BOOK OF TESTS"\n'
+)
+
+
+class HuggingFaceConfigTest(ConfigTestCase):
+    def hub_config(self, table: str = HUB) -> str:
+        """smoke-cpu.toml mit [data.huggingface] statt der Buchschlüssel."""
+        text = self.changed(BOOK_KEYS, "")
+        return text.replace("seq_len = 32\n", "seq_len = 32\n" + table, 1)
+
+    def test_book_is_the_default(self):
+        self.assertIsNone(self.load(SMOKE_CPU).data.huggingface)
+
+    def test_hub_table_replaces_book_keys(self):
+        config = self.load(self.hub_config())
+
+        assert config.data.huggingface is not None
+        self.assertEqual(config.data.huggingface.path, "roneneldan/TinyStories")
+        self.assertEqual(config.data.huggingface.split, "train[:100]")
+        self.assertIsNone(config.data.huggingface.name)
+        self.assertEqual(config.data.file, "")
+
+    def test_hub_name_can_be_set(self):
+        config = self.load(self.hub_config(HUB + 'name = "default"\n'))
+
+        assert config.data.huggingface is not None
+        self.assertEqual(config.data.huggingface.name, "default")
+
+    def test_hub_table_needs_its_keys(self):
+        table = HUB.replace('text_column = "text"\n', "")
+
+        with self.assertRaisesRegex(ValueError, "data.huggingface.text_column"):
+            self.load(self.hub_config(table))
+
+    def test_book_keys_stay_required_without_hub(self):
+        with self.assertRaisesRegex(ValueError, "data.book_title"):
+            self.load(self.changed('book_title = "THE BOOK OF TESTS"\n', ""))
+
+    def test_tinystories_config_reads_from_hub(self):
+        config = load_config(CONFIGS / "tinystories-small.toml")
+
+        assert config.data.huggingface is not None
+        self.assertEqual(config.data.huggingface.text_column, "text")

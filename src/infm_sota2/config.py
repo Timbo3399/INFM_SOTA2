@@ -16,8 +16,18 @@ from infm_sota2.model import GPT2_SMALL_CONFIG, MODEL_CLASSES
 
 
 @dataclass(frozen=True)
+class HuggingFaceSettings:
+    """Optionale Tabelle [data.huggingface]: ein Textdatensatz statt des Buchs."""
+
+    path: str  # Name auf dem Hub, z. B. "roneneldan/TinyStories"
+    name: str | None  # Unterkonfiguration, in TOML optional
+    split: str  # z. B. "train" oder "train[:50000]"
+    text_column: str
+
+
+@dataclass(frozen=True)
 class DataSettings:
-    file: str
+    file: str  # die Buchschlüssel sind mit [data.huggingface] optional und leer
     start_line: str
     end_line: str
     book_title: str
@@ -25,6 +35,7 @@ class DataSettings:
     val_ratio: float
     seq_len: int
     max_chars: dict[str, int] | None  # optionale Tabelle [data.max_chars]
+    huggingface: HuggingFaceSettings | None = None
 
 
 @dataclass(frozen=True)
@@ -101,7 +112,10 @@ _DATA = {
     "val_ratio": float,
     "seq_len": int,
     "max_chars": dict,
+    "huggingface": dict,
 }
+_BOOK = {"file", "start_line", "end_line", "book_title"}
+_HUGGINGFACE = {"path": str, "name": str, "split": str, "text_column": str}
 _MAX_CHARS = {"train": int, "val": int, "test": int}
 _MODEL = {key: type(value) for key, value in GPT2_SMALL_CONFIG.items()}
 _TRAIN = {
@@ -132,10 +146,19 @@ def load_config(path: Path) -> RunConfig:
         raw = tomllib.load(file)
     # Optional, damit bestehende Configs ohne den Warmstart-Schlüssel weiterladen.
     top = _table(raw, "", _TOP, optional={"search", "start_from_pretrained"})
-    data = _table(top["data"], "data.", _DATA, optional={"max_chars"})
+    # Mit einem Datensatz vom Hub braucht es die Buchschlüssel nicht
+    from_hub = "huggingface" in top["data"]
+    optional = {"max_chars", "huggingface"} | (_BOOK if from_hub else set())
+    data = _table(top["data"], "data.", _DATA, optional=optional)
     max_chars = data.pop("max_chars", None)
     if max_chars is not None:
         max_chars = _table(max_chars, "data.max_chars.", _MAX_CHARS)
+    huggingface = data.pop("huggingface", None)
+    if huggingface is not None:
+        table = _table(huggingface, "data.huggingface.", _HUGGINGFACE, {"name"})
+        huggingface = HuggingFaceSettings(**{"name": None, **table})
+        for key in _BOOK:
+            data.setdefault(key, "")
     model = _table(top["model"], "model.", _MODEL)
     # Optional, damit bestehende Configs weiter nur bei der Prüfung loggen.
     train = _table(
@@ -178,7 +201,7 @@ def load_config(path: Path) -> RunConfig:
         start_from_pretrained=top.get("start_from_pretrained", False),
         save_checkpoint=top["save_checkpoint"],
         report=top["report"],
-        data=DataSettings(**data, max_chars=max_chars),
+        data=DataSettings(**data, max_chars=max_chars, huggingface=huggingface),
         model=model,
         train=TrainSettings(**train),
         generation=GenerationSettings(**generation),

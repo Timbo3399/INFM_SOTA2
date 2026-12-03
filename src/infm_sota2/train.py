@@ -75,10 +75,24 @@ def run(
     ``torch.OutOfMemoryError`` landet der Lauf mit dem Fehler und ohne Loss in der
     Datei, danach geht der Fehler weiter. So bleibt ein gescheiterter Lauf in der
     Auswertung sichtbar. ``data`` ersetzt die Buchdaten, etwa für Instruction-
-    Tuning; ohne ``data`` liest der Lauf wie bisher ``config.data``.
+    Tuning; ohne ``data`` liest der Lauf ``config.data``: das Buch oder, mit
+    ``[data.huggingface]``, einen Textdatensatz vom Hugging Face Hub.
     """
     if config.train.precision == "fp16-mixed" and env.device.type != "cuda":
         raise ValueError("fp16-mixed needs CUDA (GradScaler)")
+    if data is None and config.data.huggingface is not None:
+        hub = config.data.huggingface
+        data = TextSplits.from_huggingface(
+            hub.path,
+            hub.name,
+            hub.split,
+            hub.text_column,
+            train_ratio=config.data.train_ratio,
+            val_ratio=config.data.val_ratio,
+            max_chars=config.data.max_chars,
+            seq_len=config.data.seq_len,
+            seed=config.seed,
+        )
     if data is None:
         # Ohne data bleibt der bisherige Buchpfad unverändert.
         book = env.data_dir / config.data.file
@@ -90,6 +104,7 @@ def run(
             )
         data_fields = asdict(config.data)
         seq_len = data_fields.pop("seq_len")
+        del data_fields["huggingface"]
         data = TextSplits.from_book(env.data_dir, seq_len=seq_len, **data_fields)
 
     label = f"{config.name}-gpus{env.world_size}"

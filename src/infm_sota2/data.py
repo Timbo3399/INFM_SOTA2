@@ -1,5 +1,6 @@
 """Text für das Training: Buchtext bereinigen und teilen, Token-Fenster und
-Loader, dazu das Mini-Buch für Smoke-Läufe.
+Loader, dazu das Mini-Buch für Smoke-Läufe. Statt des Buchs geht auch ein
+Textdatensatz vom Hugging Face Hub (``TextSplits.from_huggingface``).
 
 Die Regeln der Bereinigung und ihre Begründung stehen in
 old/docs/lotr-training.md. Das Mini-Buch ist selbst geschrieben, bei allen gleich
@@ -8,10 +9,13 @@ Buchtext nicht haben. ``python -m infm_sota2 mini-book <ordner>`` schreibt es.
 """
 
 import argparse
+import importlib
+import random
 import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Literal
 
 import tiktoken
@@ -27,6 +31,9 @@ _WORD_BEFORE_HYPHEN = re.compile(r"([^\W\d_]+)-$")
 _SENTENCE_END = (".", "!", "?", '"', "”", "’", "'")
 _EM_DASH = "—"
 _PAGE_NUMBER_KEY = "(Seitenzahl)"
+# Trennt Dokumente eines Datensatzes, wie beim Pre-Training von GPT-2. Der
+# Tokenizer macht daraus das Sondertoken 50256.
+END_OF_TEXT = "<|endoftext|>"
 
 
 @dataclass(frozen=True)
@@ -192,7 +199,10 @@ class BPEDataset(Dataset):
             raise ValueError(f"stride must be positive, got {stride}")
 
         self.tokenizer = tiktoken.get_encoding(encoding)
-        self.tokens = torch.tensor(self.tokenizer.encode(text), dtype=torch.long)
+        self.tokens = torch.tensor(
+            self.tokenizer.encode(text, allowed_special={END_OF_TEXT}),
+            dtype=torch.long,
+        )
         if len(self.tokens) < seq_len + 1:
             raise ValueError(
                 f"Text must contain at least {seq_len + 1} tokens, "
@@ -242,6 +252,57 @@ class TextSplits:
             raw_text, start_line=start_line, end_line=end_line, book_title=book_title
         )
         train, val, test = split_text(text, train_ratio, val_ratio)
+        return cls.from_texts(train, val, test, max_chars, seq_len)
+
+    @classmethod
+    def from_huggingface(
+        cls,
+        path: str,
+        name: str | None,
+        split: str,
+        text_column: str,
+        train_ratio: float,
+        val_ratio: float,
+        max_chars: dict[str, int] | None,
+        seq_len: int,
+        seed: int,
+    ) -> "TextSplits":
+        """Ein Textdatensatz vom Hugging Face Hub statt des Buchs.
+
+        ``datasets.load_dataset(path, name, split=split)`` lädt ihn oder nimmt ihn
+        aus dem Cache (``HF_HOME``). ``split`` darf ein Ausschnitt sein, etwa
+        ``"train[:50000]"``. Die Dokumente aus ``text_column`` werden mit
+        ``seed`` gemischt, nach ``train_ratio`` und ``val_ratio`` geteilt und je
+        Teil mit ``<|endoftext|>`` aneinandergehängt.
+        """
+        dataset = _datasets_module().load_dataset(path, name, split=split)
+        if text_column not in dataset.column_names:
+            raise ValueError(
+                f"{path} has no column {text_column!r}, "
+                f"columns: {', '.join(dataset.column_names)}"
+            )
+        documents = [text for text in dataset[text_column] if text and text.strip()]
+        random.Random(seed).shuffle(documents)
+        n_train = int(len(documents) * train_ratio)
+        n_val = int(len(documents) * val_ratio)
+        parts = (
+            documents[:n_train],
+            documents[n_train : n_train + n_val],
+            documents[n_train + n_val :],
+        )
+        train, val, test = (END_OF_TEXT.join(part) for part in parts)
+        return cls.from_texts(train, val, test, max_chars, seq_len)
+
+    @classmethod
+    def from_texts(
+        cls,
+        train: str,
+        val: str,
+        test: str,
+        max_chars: dict[str, int] | None,
+        seq_len: int,
+    ) -> "TextSplits":
+        """Token-Fenster aus drei fertigen Texten, ``max_chars`` kürzt jeden."""
         if max_chars is not None:
             train = train[: max_chars["train"]]
             val = val[: max_chars["val"]]
@@ -297,6 +358,20 @@ MINI_BOOK = {
     "end_line": "APPENDIX A",
     "book_title": "THE BOOK OF TESTS",
 }
+
+
+def _datasets_module() -> ModuleType:
+    try:
+        # Lazy über importlib, damit datasets keine feste Abhängigkeit wird.
+        return importlib.import_module("datasets")
+    except ModuleNotFoundError as error:
+        if error.name != "datasets":
+            raise
+        raise RuntimeError(
+            "Hugging Face data requires the datasets package. On the cluster run "
+            "`uv pip install --python .venv/bin/python datasets` on the login "
+            "node, or locally `uv run --with datasets ...`."
+        ) from error
 
 
 def write_mini_book(directory: Path) -> str:

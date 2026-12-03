@@ -4,13 +4,14 @@ import sys
 import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest import TestCase
+from unittest import TestCase, mock
 
 import tiktoken
 import torch
 
 import tests.helpers
 from infm_sota2.data import (
+    END_OF_TEXT,
     MINI_BOOK,
     BPEDataset,
     TextSplits,
@@ -389,3 +390,78 @@ class BPEDatasetTest(TestCase):
 
         self.assertEqual(dataset.stride, 16)
         self.assertGreaterEqual(len(dataset), 1)
+
+
+STORIES = [f"Story {i}: the cat sat on mat number {i}." for i in range(40)]
+
+
+class HuggingFaceTest(TestCase):
+    def load(self, documents: list[str] = STORIES, **overrides: object) -> TextSplits:
+        args: dict[str, object] = {
+            "path": "user/stories",
+            "name": None,
+            "split": "train[:40]",
+            "text_column": "text",
+            "train_ratio": 0.8,
+            "val_ratio": 0.1,
+            "max_chars": None,
+            "seq_len": 4,
+            "seed": 7,
+        }
+        return TextSplits.from_huggingface(**{**args, **overrides})  # type: ignore[arg-type]
+
+    def test_documents_are_shuffled_split_and_joined(self):
+        module = tests.helpers.fake_datasets(STORIES)
+
+        with mock.patch.dict(sys.modules, {"datasets": module}):
+            data = self.load()
+
+        self.assertEqual(module.calls, [("user/stories", None, "train[:40]")])
+        parts = [part.split(END_OF_TEXT) for part in (data.train, data.val, data.test)]
+        self.assertEqual([len(part) for part in parts], [32, 4, 4])
+        self.assertEqual(sorted(sum(parts, [])), sorted(STORIES))
+        self.assertNotEqual(parts[0][:3], STORIES[:3])  # gemischt
+
+    def test_same_seed_gives_same_split(self):
+        with mock.patch.dict(
+            sys.modules, {"datasets": tests.helpers.fake_datasets(STORIES)}
+        ):
+            first, second = self.load(), self.load()
+
+        self.assertEqual(first.train, second.train)
+
+    def test_documents_are_separated_by_end_of_text_token(self):
+        with mock.patch.dict(
+            sys.modules, {"datasets": tests.helpers.fake_datasets(STORIES)}
+        ):
+            data = self.load()
+
+        tokens = data.datasets["train"].tokens
+        eot = data.tokenizer.eot_token
+        self.assertEqual(int((tokens == eot).sum()), 31)
+
+    def test_empty_documents_are_dropped(self):
+        documents = [*STORIES, "", "   "]
+
+        with mock.patch.dict(
+            sys.modules, {"datasets": tests.helpers.fake_datasets(documents)}
+        ):
+            data = self.load(documents)
+
+        self.assertNotIn(END_OF_TEXT * 2, data.train + data.val + data.test)
+
+    def test_missing_column_names_the_columns(self):
+        module = tests.helpers.fake_datasets(STORIES, column="content")
+
+        with (
+            mock.patch.dict(sys.modules, {"datasets": module}),
+            self.assertRaisesRegex(ValueError, "'text'.*content"),
+        ):
+            self.load()
+
+    def test_missing_package_says_how_to_install(self):
+        with (
+            mock.patch.dict(sys.modules, {"datasets": None}),
+            self.assertRaisesRegex(RuntimeError, "uv run --with datasets"),
+        ):
+            self.load()

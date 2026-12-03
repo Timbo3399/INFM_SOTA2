@@ -11,7 +11,7 @@ In der Reihenfolge, in der ein Lauf sie braucht:
 | `__main__.py` | der Einstieg `python -m infm_sota2 <befehl>` |
 | `config.py` | liest eine TOML-Datei aus `configs/` und prüft jeden Schlüssel |
 | `env.py` | Arbeitsordner, Gerät, Rang unter `torchrun`, W&B-Modus und die Prozessgruppe für DDP |
-| `data.py` | bereinigt den Buchtext, teilt ihn in Training, Validierung und Test und baut Token-Fenster und Loader, dazu das Mini-Buch für Smoke-Läufe |
+| `data.py` | bereinigt den Buchtext oder lädt einen Textdatensatz vom Hugging Face Hub, teilt ihn in Training, Validierung und Test und baut Token-Fenster und Loader, dazu das Mini-Buch für Smoke-Läufe |
 | `instruct.py` | liest SmolTalk (`messages` als JSONL oder Parquet), maskiert den Prompt und padet Antworten dynamisch für Instruction-Tuning |
 | `model.py` | `GPTModel` mit eigenen Bausteinen, `GPTModelV2` aus den Bausteinen von PyTorch, die GPT-2-Konfigurationen und die OpenAI-Gewichte |
 | `loop.py` | die Trainingsschleife `train`, dazu `evaluate` und die Checkpoints |
@@ -34,6 +34,41 @@ In der Reihenfolge, in der ein Lauf sie braucht:
 7. `results.write_result` schreibt alles nach `results/week06/<benutzer>/<gruppe>/<lauf>-job<id>.json`.
 
 Unter `torchrun` trainieren alle Prozesse mit. Nur Rang 0 loggt nach W&B, schreibt den Checkpoint, misst danach und schreibt die JSON-Datei. Scheitert ein Lauf an NaN im Loss oder an zu wenig GPU-Speicher, steht der Fehler in der JSON-Datei, und der Lauf bricht trotzdem mit dem Fehler ab.
+
+## Datensätze vom Hugging Face Hub
+
+Statt des Buchs kann ein Lauf jeden Textdatensatz vom Hub nehmen, der eine Spalte mit Text hat. In der TOML-Datei ersetzt die Tabelle `[data.huggingface]` die vier Buchschlüssel `file`, `start_line`, `end_line` und `book_title`, alles andere bleibt gleich. Ein Beispiel ist `configs/tinystories-small.toml`:
+
+```toml
+[data]
+train_ratio = 0.9
+val_ratio = 0.05
+seq_len = 256
+
+[data.huggingface]
+path = "roneneldan/TinyStories"  # Name auf dem Hub
+split = "train[:100000]"         # Split, auch als Ausschnitt
+text_column = "text"             # Spalte mit dem Text
+# name = "..."                   # optional: Unterkonfiguration, etwa bei wikitext
+```
+
+`TextSplits.from_huggingface` lädt den Datensatz mit `datasets.load_dataset`, mischt die Dokumente mit `seed`, teilt sie nach `train_ratio` und `val_ratio` und hängt sie je Teil mit `<|endoftext|>` aneinander, wie beim Pre-Training von GPT-2. Danach ist alles wie beim Buch: dieselben Token-Fenster, derselbe Loader, dieselbe JSON-Datei. Mit `split` lässt sich die Größe begrenzen, weil jeder Rang den ganzen Teil in den Speicher lädt und tokenisiert.
+
+`datasets` ist keine feste Abhängigkeit, wie PyArrow beim Instruction-Tuning:
+
+```bash
+uv run --with datasets python -m infm_sota2 train --config configs/tinystories-small.toml
+```
+
+Auf dem Cluster gehört es zusätzlich in die `.venv`, und der Datensatz wird einmal auf dem Login-Knoten in den Cache geladen, damit die Rechenknoten kein Internet brauchen:
+
+```bash
+uv pip install --python .venv/bin/python datasets  # nach jedem uv sync erneut
+.venv/bin/python -c "import datasets; datasets.load_dataset('roneneldan/TinyStories', split='train[:100000]')"
+HF_HUB_OFFLINE=1 sbatch --nodes=2 slurm/train.sbatch --config configs/tinystories-small.toml
+```
+
+`HF_HUB_OFFLINE=1` lässt `load_dataset` nur aus dem Cache lesen. Liegt der Cache nicht unter `~/.cache/huggingface`, zeigt `HF_HOME` beim Laden und beim Abschicken auf denselben Ordner.
 
 ## GPU-Auslastung
 
