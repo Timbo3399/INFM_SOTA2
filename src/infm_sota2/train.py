@@ -39,7 +39,7 @@ from infm_sota2.env import (
     init_distributed,
 )
 from infm_sota2.instruct import InstructSplits  # optionale Daten für Instruct-Tuning
-from infm_sota2.loop import TrainResult, load_checkpoint, train
+from infm_sota2.loop import TrainResult, load_checkpoint, shard_loader, train
 from infm_sota2.model import (
     GPT2_SMALL_CONFIG,
     GPT2_SMALL_WEIGHTS_SHA256,
@@ -293,7 +293,8 @@ def fit(
         step_model,
         optimizer,
         train_loader,
-        data.loader("val", settings.batch_size),
+        # Jeder Rang prüft nur seinen Teil, evaluate summiert über alle Ränge
+        shard_loader(data.loader("val", settings.batch_size), env.rank, env.world_size),
         env.device,
         epochs=settings.epochs,
         grad_accum_steps=settings.grad_accum_steps,

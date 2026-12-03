@@ -44,6 +44,7 @@ Was der Code tut, damit die GPUs auf dem Cluster möglichst wenig warten:
 - **Kein GPU-Sync pro Schritt:** Die Schleife summiert den Loss auf der GPU und holt ihn nur beim Loggen, bei der Prüfung und sonst alle 50 Schritte (`loop.NAN_CHECK_EVERY`). Dazwischen kann die CPU schon die nächsten Schritte anstoßen. NaN im Loss bricht deshalb nicht sofort ab, sondern spätestens dort, und immer vor dem nächsten Checkpoint.
 - **Loader:** Der Train-Loader liefert auf der GPU gepinnten Speicher, die Kopie auf die GPU läuft asynchron (`non_blocking`). Beim Buch braucht er keine Worker-Prozesse, weil ein Fenster nur ein Ausschnitt aus einem fertigen Tensor ist. Beim Instruction-Tuning padet `collate_instruct` in Python, dort arbeiten zwei Worker (`instruct.LOADER_WORKERS`).
 - **Wenige Batchlängen beim Instruction-Tuning:** `collate_instruct` padet nicht auf die längste Antwort im Batch, sondern auf die nächste von acht Stufen bis `seq_len` (`instruct.pad_lengths`, bei 256 also 32, 64, …, 256). `torch.compile` läuft mit `dynamic=False` und kompiliert jede Stufe einmal statisch, statt auf langsamere Kernels für beliebige Längen auszuweichen.
+- **Validierung verteilt:** Jeder Rang prüft nur seinen Teil der Validierungsfenster (`loop.shard_loader`), ein `all_reduce` summiert Loss und Tokens. Die Validierung rechnet in der Präzision des Trainings, bei bf16 also mit autocast. Test-Loss und Report nach dem Training bleiben bei fp32 auf Rang 0, damit sie mit GPT-2 original vergleichbar sind.
 
 ## Befehle
 

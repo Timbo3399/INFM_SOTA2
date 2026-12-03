@@ -20,8 +20,15 @@ from torch.multiprocessing.spawn import spawn
 
 from infm_sota2.config import TrainSettings, load_config
 from infm_sota2.data import TextSplits
+from infm_sota2.loop import evaluate, shard_loader
 from infm_sota2.train import fit, run
-from tests.helpers import MINI_BOOK, local_env, tiny_model, write_mini_book
+from tests.helpers import (
+    MINI_BOOK,
+    local_env,
+    pattern_loader,
+    tiny_model,
+    write_mini_book,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 WORLD_SIZE = 2
@@ -75,6 +82,7 @@ def worker(rank: int, root: str) -> None:
         "gloo", init_method=rendezvous, rank=rank, world_size=WORLD_SIZE
     )
     try:
+        sharded_evaluation(folder / f"eval{rank}", rank, WORLD_SIZE)
         train_once(folder / f"rank{rank}", folder / "data", rank, WORLD_SIZE)
         # Dieselbe Gesamt-Batchgröße 8 als 2 GPUs mal 2 Mikro-Batches mal 2 Fenster
         accumulated = replace(SETTINGS, grad_accum_steps=2)
@@ -84,6 +92,14 @@ def worker(rank: int, root: str) -> None:
         smoke_run(folder / f"smoke{rank}", folder / "data", rank, WORLD_SIZE)
     finally:
         dist.destroy_process_group()
+
+
+def sharded_evaluation(base: Path, rank: int, world_size: int) -> None:
+    """Validierung mit je einem Teil pro Rang, Summe über beide Ränge."""
+    base.mkdir(parents=True, exist_ok=True)
+    loader = shard_loader(pattern_loader(7, 2), rank, world_size)
+    loss = evaluate(tiny_model(seed=3), loader, torch.device("cpu"), all_ranks=True)
+    (base / "loss.json").write_text(json.dumps(loss), encoding="utf-8")
 
 
 def smoke_run(base: Path, data_dir: Path, rank: int, world_size: int) -> None:
@@ -141,6 +157,13 @@ class DistributedDataParallelTest(unittest.TestCase):
         for key, value in single.items():
             with self.subTest(key=key):
                 self.assertTrue(torch.allclose(accumulated[key], value, atol=1e-5))
+
+    def test_sharded_validation_matches_one_process(self):
+        single = evaluate(tiny_model(seed=3), pattern_loader(7, 2), torch.device("cpu"))
+
+        for rank in range(WORLD_SIZE):
+            loss = json.loads((self.root / f"eval{rank}" / "loss.json").read_text())
+            self.assertAlmostEqual(loss, single, places=5)
 
     def test_only_rank_zero_writes_checkpoint(self):
         rank0 = self.root / "rank0" / "checkpoints"

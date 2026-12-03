@@ -12,6 +12,7 @@ from infm_sota2.loop import (
     evaluate,
     load_checkpoint,
     save_checkpoint,
+    shard_loader,
     train,
 )
 from tests.helpers import TINY_CONFIG, pattern_loader, tiny_model
@@ -67,6 +68,35 @@ class EvaluateTest(TestCase):
         with torch.no_grad():
             expected = batch_loss(model.eval(), inputs, targets).item()
         self.assertAlmostEqual(loss, expected, places=5)
+
+    def test_bf16_evaluation_is_close_to_fp32(self):
+        model = tiny_model(seed=123)
+
+        fp32 = evaluate(model, pattern_loader(16, 4), CPU)
+        bf16 = evaluate(model, pattern_loader(16, 4), CPU, precision="bf16-mixed")
+
+        self.assertAlmostEqual(bf16, fp32, delta=0.05)
+
+
+class ShardLoaderTest(TestCase):
+    def test_ranks_split_the_windows_without_overlap(self):
+        loader = pattern_loader(5, 2)
+
+        shards = [
+            torch.cat([x for x, _ in shard_loader(loader, rank, 2)])
+            for rank in range(2)
+        ]
+
+        all_inputs = torch.cat([x for x, _ in loader])
+        self.assertEqual(len(shards[0]), 3)
+        self.assertEqual(len(shards[1]), 2)
+        self.assertTrue(torch.equal(shards[0], all_inputs[0::2]))
+        self.assertTrue(torch.equal(shards[1], all_inputs[1::2]))
+
+    def test_single_process_keeps_the_loader(self):
+        loader = pattern_loader(4, 2)
+
+        self.assertIs(shard_loader(loader, 0, 1), loader)
 
 
 class TrainTest(TestCase):

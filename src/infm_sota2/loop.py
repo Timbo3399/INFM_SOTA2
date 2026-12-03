@@ -7,15 +7,16 @@ import contextlib
 import math
 import statistics
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sized
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Literal, cast, get_args
 
 import torch
+import torch.distributed as dist
 import torch.nn.functional as F
 from torch import Tensor, nn
-from torch.utils.data import DataLoader, DistributedSampler
+from torch.utils.data import DataLoader, DistributedSampler, Subset
 
 # Ohne Log und Prüfung schaut die Schleife spätestens so oft nach NaN im Loss
 NAN_CHECK_EVERY = 50
@@ -38,25 +39,69 @@ def batch_loss(model: nn.Module, inputs: Tensor, targets: Tensor) -> Tensor:
     )
 
 
-def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> float:
-    """Mittlerer Loss pro trainiertem Token über alle Batches von ``loader``."""
+def autocast(device: torch.device, precision: TrainPrecision) -> torch.autocast:
+    """autocast für ``precision``; bei fp32 ausgeschaltet."""
+    dtype = _AUTOCAST_DTYPE[precision]
+    return torch.autocast(
+        device_type=device.type,
+        dtype=torch.float16 if dtype is None else dtype,
+        enabled=dtype is not None,
+    )
+
+
+def evaluate(
+    model: nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    *,
+    precision: TrainPrecision = "fp32",
+    all_ranks: bool = False,
+) -> float:
+    """Mittlerer Loss pro trainiertem Token über alle Batches von ``loader``.
+
+    ``precision`` wie im Training; Test-Loss und Report bleiben bei fp32. Mit
+    ``all_ranks`` hat jeder Rang nur einen Teil der Fenster (``shard_loader``),
+    und ein ``all_reduce`` fasst die Summen zusammen. Dann muss jeder Rang
+    ``evaluate`` aufrufen.
+    """
     was_training = model.training
     model.eval()
-    total_loss = 0.0
+    # Summen auf der GPU, damit nicht jeder Batch auf die GPU wartet
+    total_loss = torch.zeros((), dtype=torch.float64, device=device)
     total_tokens = 0
-    with torch.no_grad():
+    with torch.no_grad(), autocast(device, precision):
         for inputs, targets in loader:
             # -100 zählt nicht als Token, sonst wäre der Validierungs-Loss zu klein.
-            valid = int((targets != -100).sum().item())
+            valid = int((targets != -100).sum())  # auf der CPU, kein GPU-Sync
             if valid == 0:
                 continue
             loss = batch_loss(model, inputs.to(device), targets.to(device))
-            total_loss += loss.item() * valid
+            total_loss += loss.double() * valid
             total_tokens += valid
     model.train(was_training)
-    if total_tokens == 0:
+    totals = torch.stack([total_loss, total_loss.new_tensor(total_tokens)])
+    if all_ranks:
+        dist.all_reduce(totals)
+    loss_sum, tokens = totals.tolist()
+    if tokens == 0:
         raise ValueError("Loader yielded no trainable targets")
-    return total_loss / total_tokens
+    return loss_sum / tokens
+
+
+def shard_loader(loader: DataLoader, rank: int, world_size: int) -> DataLoader:
+    """Derselbe Loader, aber nur die Fenster ``rank``, ``rank + world_size``, …
+
+    Für die Validierung über alle Ränge: Jeder Rang rechnet einen Teil, und
+    ``evaluate(..., all_ranks=True)`` fasst zusammen.
+    """
+    if world_size == 1:
+        return loader
+    size = len(cast(Sized, loader.dataset))
+    return DataLoader(
+        Subset(loader.dataset, range(rank, size, world_size)),
+        batch_size=loader.batch_size,
+        collate_fn=loader.collate_fn,
+    )
 
 
 @dataclass(frozen=True)
@@ -95,7 +140,9 @@ def train(
     ``model`` ist das Modell, mit dem trainiert wird, auch mit DDP oder kompiliert.
     ``eval_model`` ist dasselbe Modell ohne diese Hüllen: Darauf laufen Auswertung
     und Checkpoint. So haben Checkpoints die Schlüssel eines normalen Modells, und
-    die Auswertung startet weder Kompilieren noch eine Operation über alle Ränge.
+    die Auswertung startet kein Kompilieren. Sie rechnet in ``precision``. Mit
+    Prozessgruppe summiert sie über alle Ränge; ``val_loader`` darf dann pro Rang
+    ein Teil sein (``shard_loader``).
 
     Bei jedem neuen Bestwert wird nach ``checkpoint_path`` gespeichert (falls nicht
     ``None``). ``log(metrics, step)`` bekommt alle ``log_every`` Schritte
@@ -128,7 +175,6 @@ def train(
             f"fewer than grad_accum_steps {grad_accum_steps}"
         )
 
-    autocast_dtype = _AUTOCAST_DTYPE[precision]
     scaler = torch.amp.GradScaler(device.type, enabled=precision == "fp16-mixed")
     best_val_loss = math.inf
     best_step = -1
@@ -159,7 +205,14 @@ def train(
             torch.cuda.synchronize(device)  # alle Schritte des Intervalls fertig
         rate = interval_tokens / (time.perf_counter() - interval_start)
         interval_rates.append(rate)
-        val_loss = evaluate(eval_model, val_loader, device)
+        # Unter DDP rechnet jeder Rang seinen Teil von val_loader, siehe fit
+        val_loss = evaluate(
+            eval_model,
+            val_loader,
+            device,
+            precision=precision,
+            all_ranks=dist.is_available() and dist.is_initialized(),
+        )
         val_losses.append((step, val_loss))
         log(
             {
@@ -221,14 +274,7 @@ def train(
                 targets = targets.to(device, non_blocking=True)
                 # Nur der letzte Mikro-Batch tauscht unter DDP die Gradienten aus
                 with _gradient_sync(model, micro == grad_accum_steps - 1):
-                    # fp32: autocast aus, wie bisher mit use_amp=False
-                    with torch.autocast(
-                        device_type=device.type,
-                        dtype=torch.float16
-                        if autocast_dtype is None
-                        else autocast_dtype,
-                        enabled=autocast_dtype is not None,
-                    ):
+                    with autocast(device, precision):  # fp32: aus
                         loss = batch_loss(model, inputs, targets)
                     scaler.scale(loss / grad_accum_steps).backward()
                 running_loss += loss.detach() / grad_accum_steps
