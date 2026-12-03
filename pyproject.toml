@@ -10,6 +10,7 @@ dependencies = [
     "torch==2.14.1",
     "tiktoken==0.14.0",
     "wandb==0.28.1",
+    "pyarrow>=26.0.1",
 ]
 
 [dependency-groups]

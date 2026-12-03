@@ -64,6 +64,7 @@ def run(
     user: str,
     job_id: str | None,
     repo_dir: Path,
+    init_checkpoint: Path | None = None,
 ) -> dict[str, object]:
     """Ein Lauf von den Daten bis zur JSON-Datei, gibt den Datensatz zurück.
 
@@ -121,6 +122,8 @@ def run(
         model = build_model(
             MODEL_CLASSES[config.model_class], config.model, config.seed, env.device
         )
+        if init_checkpoint is not None:
+            load_checkpoint(init_checkpoint, model)
         if env.device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(env.device)
         start = time.perf_counter()
@@ -356,12 +359,11 @@ def main(argv: list[str] | None = None) -> None:
         prog="python -m infm_sota2 train",
         description="Ein Trainingslauf nach einer TOML-Datei aus configs/",
     )
+    parser.add_argument("--resume", type=Path, 
+                        help="Start a new training run from given weights .pth passed here.")
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument(
-        "--grid-index",
-        type=int,
-        help="Kombination der Suche, im Job-Array SLURM_ARRAY_TASK_ID",
-    )
+    parser.add_argument("--grid-index", type=int, 
+                        help="Kombination der Suche, im Job-Array SLURM_ARRAY_TASK_ID")
     args = parser.parse_args(argv)
     config = load_config(args.config)
     if args.grid_index is not None:
@@ -369,6 +371,6 @@ def main(argv: list[str] | None = None) -> None:
     env = Environment.detect(smoke_test=False)
     init_distributed(env)
     try:
-        run(config, env, getpass.getuser(), os.environ.get("SLURM_JOB_ID"), REPO_DIR)
+        run(config, env, getpass.getuser(), os.environ.get("SLURM_JOB_ID"), REPO_DIR, init_checkpoint=args.resume)
     finally:
         destroy_distributed(env)

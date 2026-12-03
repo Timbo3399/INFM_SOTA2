@@ -17,6 +17,7 @@ from typing import Literal
 import tiktoken
 import torch
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
+import pyarrow.parquet as pq
 
 # Kapitelname in Großbuchstaben plus Seitenzahl, wie OCR sie liest (I statt 1 usw.)
 _ODD_PAGE_HEADER = re.compile(r"([A-Z][A-Z ,'\-]+) [0-9IOQSlZ]{1,5}")
@@ -253,6 +254,49 @@ class TextSplits:
         }
         return cls(train=train, val=val, test=test, datasets=datasets)
 
+    @classmethod
+    def from_parquet(
+        cls,
+        train_paths: list[Path],
+        val_paths: list[Path],
+        test_paths: list[Path],
+        seq_len: int,
+        text_column: str = "text",) -> "TextSplits":
+
+        def read_split(paths: list[Path], split: str) -> str:
+            if not paths:
+                raise ValueError(f"No Parquet files supplied for {split}")
+
+            rows: list[str] = []
+            for path in paths:
+                schema = pq.read_schema(path)
+                if text_column not in schema.names:
+                    raise ValueError(
+                        f"{path} has no column named {text_column!r}. "
+                        f"Available columns: {', '.join(schema.names)}")
+
+                table = pq.read_table(path, columns=[text_column])
+                for row_number, value in enumerate(table[text_column].to_pylist(), start=1):
+                    if not isinstance(value, str):
+                        raise ValueError(
+                            f"{path}: row {row_number} in {text_column!r} "
+                            "must contain a string")
+                    rows.append(value)
+
+            return "\n".join(rows)
+
+        train = read_split(train_paths, "train")
+        val = read_split(val_paths, "validation")
+        test = read_split(test_paths, "test")
+
+        datasets: dict[Split, BPEDataset] = {
+            "train": BPEDataset(train, seq_len=seq_len, stride=seq_len),
+            "val": BPEDataset(val, seq_len=seq_len, stride=seq_len),
+            "test": BPEDataset(test, seq_len=seq_len, stride=seq_len),
+        }
+        return cls(train=train, val=val, test=test, datasets=datasets)
+        
+
     @property
     def tokenizer(self) -> tiktoken.Encoding:
         return self.datasets["train"].tokenizer
@@ -286,6 +330,7 @@ class TextSplits:
 
     def loader(self, split: Literal["val", "test"], batch_size: int) -> DataLoader:
         return DataLoader(self.datasets[split], batch_size=batch_size)
+    
 
 
 # Marker und Titel, wie TextSplits.from_book sie aus der Konfiguration bekommt
