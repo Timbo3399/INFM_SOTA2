@@ -24,6 +24,7 @@ from typing import Any, cast
 import torch
 import wandb
 from torch import nn
+from torch.distributed.algorithms.ddp_comm_hooks import default_hooks
 from torch.nn.parallel import DistributedDataParallel
 
 from infm_sota2.benchmark import flops_per_token, peak_tflops
@@ -227,9 +228,17 @@ def fit(
     if env.world_size > 1:
         device_ids = [env.device.index] if env.device.type == "cuda" else None
         # Die Masken von GPTModel sind konstant, also nichts zu verteilen
-        step_model = DistributedDataParallel(
-            model, device_ids=device_ids, broadcast_buffers=False
+        # gradient_as_bucket_view: Die Gradienten liegen direkt in den Buckets,
+        # die DDP verschickt, das spart eine Kopie und Speicher.
+        ddp_model = DistributedDataParallel(
+            model,
+            device_ids=device_ids,
+            broadcast_buffers=False,
+            gradient_as_bucket_view=True,
         )
+        if compress_gradients(env, settings.precision):
+            ddp_model.register_comm_hook(None, default_hooks.bf16_compress_hook)
+        step_model = ddp_model
     if settings.compile_backend is not None:
         # Auf ein Modul angewendet liefert torch.compile wieder ein Modul
         step_model = cast(
@@ -309,6 +318,17 @@ def fit(
         load_checkpoint(checkpoint_path, model)
         print("Checkpoint:", checkpoint_path)
     return result
+
+
+def compress_gradients(env: Environment, precision: str) -> bool:
+    """Ob DDP die Gradienten als bf16 statt fp32 zwischen den GPUs austauscht.
+
+    Das halbiert die Daten pro Schritt über InfiniBand. Nur auf der GPU und nur,
+    wenn das Training ohnehin in bf16 rechnet; fp32-Läufe bleiben genau.
+    """
+    return (
+        env.world_size > 1 and env.device.type == "cuda" and precision == "bf16-mixed"
+    )
 
 
 def _empty_record(

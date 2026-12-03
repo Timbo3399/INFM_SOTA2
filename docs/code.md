@@ -35,6 +35,12 @@ In der Reihenfolge, in der ein Lauf sie braucht:
 
 Unter `torchrun` trainieren alle Prozesse mit. Nur Rang 0 loggt nach W&B, schreibt den Checkpoint, misst danach und schreibt die JSON-Datei. Scheitert ein Lauf an NaN im Loss oder an zu wenig GPU-Speicher, steht der Fehler in der JSON-Datei, und der Lauf bricht trotzdem mit dem Fehler ab.
 
+## GPU-Auslastung
+
+Was der Code tut, damit die GPUs auf dem Cluster möglichst wenig warten:
+
+- **bf16-Gradienten zwischen den GPUs:** Ab zwei GPUs und mit `precision = "bf16-mixed"` tauscht DDP die Gradienten als bf16 statt fp32 aus (`train.compress_gradients`). Das halbiert die Daten pro Schritt über InfiniBand. fp32-Läufe bleiben genau.
+
 ## Befehle
 
 | Befehl | Wofür |

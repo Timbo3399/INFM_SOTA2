@@ -21,7 +21,7 @@ from infm_sota2.model import (
     GPTModel,
     GPTModelV2,
 )
-from infm_sota2.train import fit, run
+from infm_sota2.train import compress_gradients, fit, run
 from tests.helpers import MINI_BOOK, TINY_CONFIG, local_env, tiny_model, write_mini_book
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -393,3 +393,22 @@ class FitOptionsTest(FitCase):
         result = self.fit(tiny_model(seed=1, vocab_size=50257), None, settings=settings)
 
         self.assertTrue(math.isfinite(result.best_val_loss))
+
+
+class CompressGradientsTest(TestCase):
+    def test_only_multi_gpu_bf16_runs_compress(self):
+        gpu = Environment(
+            base_dir=Path("."),
+            device=torch.device("cuda", 0),
+            wandb_mode="disabled",
+            data_dir=Path("data"),
+            rank=0,
+            world_size=2,
+        )
+
+        self.assertTrue(compress_gradients(gpu, "bf16-mixed"))
+        self.assertFalse(compress_gradients(gpu, "fp32"))
+        self.assertFalse(compress_gradients(gpu, "fp16-mixed"))
+        self.assertFalse(compress_gradients(replace(gpu, world_size=1), "bf16-mixed"))
+        cpu = replace(gpu, device=torch.device("cpu"))
+        self.assertFalse(compress_gradients(cpu, "bf16-mixed"))
