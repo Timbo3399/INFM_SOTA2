@@ -42,6 +42,7 @@ Unter `torchrun` trainieren alle Prozesse mit. Nur Rang 0 loggt nach W&B, schrei
 | `python -m infm_sota2 benchmark [--smoke]` | Job 1, Teil 2: Benchmark, Lauf Nr. 1 |
 | `python -m infm_sota2 train --config <datei> [--grid-index N]` | ein Trainingslauf, `--grid-index` wählt in der Suche eine Kombination |
 | `python -m infm_sota2 mini-parquet <ordner>` | schreibt drei kleine Parquet-Splits für den Smoke-Lauf |
+| `python -m infm_sota2 fetch-data --config <datei>` | lädt den Hugging-Face-Datensatz aus `data.dataset` einmalig nach `data/<ID>/` |
 
 Lokal stellt man `uv run` davor. Auf dem Cluster laufen die Befehle über die Jobskripte, etwa `sbatch slurm/train.sbatch --config configs/Custom-parquet.toml`. Welche Jobs es gibt, steht in [dachs.md](dachs.md), welche Läufe es gibt und warum, in [cluster-training.md](cluster-training.md).
 

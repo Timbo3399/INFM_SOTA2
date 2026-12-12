@@ -95,6 +95,13 @@ sind relativ zum Datenordner. Ohne Testdateien bilden die letzten 20 % der
 Validierungszeilen den Test-Split. Die fr?heren Buch-TOMLs dokumentieren die
 damaligen L?ufe. F?r neue Jobs gilt das Format der Custom-Konfiguration.
 
+Statt eigener Dateien geht auch ein Datensatz von Hugging Face: `dataset =
+"<ID>"` unter `[data]` setzen, die Muster beziehen sich dann auf die Dateien im
+Repo (etwa `train_files = "data/train-*.parquet"`). Fehlende Dateien landen
+einmalig unter `data/<ID>/` und werden danach wiederverwendet. Haben die
+Rechenknoten kein Internet, vorher auf dem Login-Knoten laden:
+`uv run python -m infm_sota2 fetch-data --config <datei>`.
+
 ### GPT-2-Gewichte
 
 Nur Lauf Nr. 2 braucht die Gewichte von OpenAI, rund 700 MB. `setup.sh` gibt den Befehl aus, der sie auf dem Login-Knoten nach `data/` lädt und die Prüfsumme kontrolliert.

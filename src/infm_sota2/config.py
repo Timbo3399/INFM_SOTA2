@@ -22,6 +22,7 @@ class DataSettings:
     test_files: str | None
     seq_len: int
     max_chars: dict[str, int] | None  # optionale Tabelle [data.max_chars]
+    dataset: str | None = None  # optionale Hugging-Face-ID, Dateien unter data/<ID>/
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,7 @@ _DATA = {
     "test_files": str,
     "seq_len": int,
     "max_chars": dict,
+    "dataset": str,
 }
 _MAX_CHARS = {"train": int, "val": int, "test": int}
 _MODEL = {key: type(value) for key, value in GPT2_SMALL_CONFIG.items()}
@@ -117,7 +119,9 @@ def load_config(path: Path) -> RunConfig:
     with path.open("rb") as file:
         raw = tomllib.load(file)
     top = _table(raw, "", _TOP, optional={"search"})
-    data = _table(top["data"], "data.", _DATA, optional={"max_chars", "test_files"})
+    data = _table(
+        top["data"], "data.", _DATA, optional={"max_chars", "test_files", "dataset"}
+    )
     test_files = data.pop("test_files", None)
     max_chars = data.pop("max_chars", None)
     if max_chars is not None:
