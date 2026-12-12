@@ -19,8 +19,10 @@ class MainTest(TestCase):
         fake.assert_called_once_with(["--config", "x.toml"])
 
     def test_every_command_is_listed(self):
-        # Diese vier rufen die Skripte in slurm/ auf
-        self.assertEqual(set(COMMANDS), {"check", "benchmark", "train", "mini-book"})
+        # check, benchmark, train und mini-book rufen die Skripte in slurm/ auf
+        self.assertEqual(
+            set(COMMANDS), {"check", "benchmark", "train", "mini-book", "serve"}
+        )
         for name in COMMANDS:
             with self.subTest(command=name):
                 self.assertIn(name, USAGE)
