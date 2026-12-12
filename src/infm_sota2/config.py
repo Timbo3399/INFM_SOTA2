@@ -17,12 +17,12 @@ from infm_sota2.model import GPT2_SMALL_CONFIG, MODEL_CLASSES
 
 @dataclass(frozen=True)
 class DataSettings:
-    file: str
-    start_line: str
-    end_line: str
-    book_title: str
-    train_ratio: float
-    val_ratio: float
+    train_files: str | None
+    val_files: str | None
+    test_files: str | None
+    instruct_files: str | None
+    train_ratio: float | None
+    val_ratio: float | None
     seq_len: int
     max_chars: dict[str, int] | None  # optionale Tabelle [data.max_chars]
 
@@ -90,10 +90,10 @@ _TOP = {
     "search": dict,
 }
 _DATA = {
-    "file": str,
-    "start_line": str,
-    "end_line": str,
-    "book_title": str,
+    "train_files": str,
+    "val_files": str,
+    "test_files": str,
+    "instruct_files": str,
     "train_ratio": float,
     "val_ratio": float,
     "seq_len": int,
@@ -123,12 +123,44 @@ _GENERATION = {
 _SEARCH = {"learning_rates": list, "batch_sizes": list, "epochs": int}
 
 
+def _check_data_files(data: dict[str, Any]) -> None:
+    """Parquet-Läufe brauchen train/val, Instruction-Tuning eine Quelldatei."""
+    if "instruct_files" in data:
+        required = ("train_ratio", "val_ratio")
+    else:
+        required = ("train_files", "val_files")
+    missing = [key for key in required if key not in data]
+    if missing:
+        names = ", ".join(f"data.{key}" for key in missing)
+        raise ValueError(f"missing setting(s): {names}")
+
+
 def load_config(path: Path) -> RunConfig:
     with path.open("rb") as file:
         raw = tomllib.load(file)
     # Optional, damit bestehende Configs ohne den Warmstart-Schlüssel weiterladen.
     top = _table(raw, "", _TOP, optional={"search", "start_from_pretrained"})
-    data = _table(top["data"], "data.", _DATA, optional={"max_chars"})
+    data = _table(
+        top["data"],
+        "data.",
+        _DATA,
+        optional={
+            "train_files",
+            "val_files",
+            "test_files",
+            "instruct_files",
+            "train_ratio",
+            "val_ratio",
+            "max_chars",
+        },
+    )
+    _check_data_files(data)
+    data.setdefault("train_files", None)
+    data.setdefault("val_files", None)
+    data.setdefault("test_files", None)
+    data.setdefault("instruct_files", None)
+    data.setdefault("train_ratio", None)
+    data.setdefault("val_ratio", None)
     max_chars = data.pop("max_chars", None)
     if max_chars is not None:
         max_chars = _table(max_chars, "data.max_chars.", _MAX_CHARS)

@@ -30,12 +30,12 @@ class CollectInfoTest(unittest.TestCase):
 
     def test_data_files_lists_present_inputs(self):
         (self.base / "data").mkdir()
-        (self.base / "data" / "mini-book.txt").write_text("x", encoding="utf-8")
+        (self.base / "data" / "smoke-train.parquet").write_text("x", encoding="utf-8")
 
         info = collect_info(local_env(self.base), check_internet=False)
 
         self.assertEqual(info["data_dir"], str(self.base / "data"))
-        self.assertEqual(info["data_files"], ["mini-book.txt"])
+        self.assertEqual(info["data_files"], ["smoke-train.parquet"])
 
     def test_format_info_lists_every_key(self):
         info = collect_info(local_env(self.base), check_internet=False)
@@ -65,6 +65,7 @@ class CheckMainTest(unittest.TestCase):
                     "--no-internet",
                 ],
                 cwd=tmp,
+                env={**os.environ, "CUDA_VISIBLE_DEVICES": ""},
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

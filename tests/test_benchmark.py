@@ -222,7 +222,11 @@ class BenchmarkMainTest(TestCase):
         self.tmp.cleanup()
 
     def test_benchmark_smoke_writes_json(self):
-        with redirect_stdout(io.StringIO()):
+        with (
+            mock.patch("torch.cuda.is_available", return_value=False),
+            mock.patch("infm_sota2.check._driver_version", return_value=None),
+            redirect_stdout(io.StringIO()),
+        ):
             main(["--smoke"])
 
         files = list(Path(self.tmp.name).glob("results/week06/*/benchmark/*.json"))

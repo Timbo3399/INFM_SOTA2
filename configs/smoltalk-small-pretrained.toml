@@ -15,10 +15,7 @@ save_checkpoint = true
 report = true
 
 [data]
-file = "smoltalk/data/all"
-start_line = ""  # ungenutzt beim Instruction-Tuning
-end_line = ""
-book_title = ""
+instruct_files = "smoltalk/data/all"
 train_ratio = 0.9
 val_ratio = 0.01  # rund 1 % des Trainingsanteils, damit die Evaluation kurz bleibt
 seq_len = 512
