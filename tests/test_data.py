@@ -21,6 +21,7 @@ from infm_sota2.data import (
     split_text,
     write_mini_book,
 )
+from tests.helpers import slow
 
 TITLE = "THE BOOK OF TESTS"
 
@@ -327,6 +328,7 @@ class MiniBookTest(TestCase):
     def test_helpers_use_package_version(self):
         self.assertIs(tests.helpers.write_mini_book, write_mini_book)
 
+    @slow
     def test_module_call_runs_without_warning(self):
         # Warnungen beim Aufruf aus slurm/setup.sh gelten als Fehler.
         command = [sys.executable, "-W", "error", "-m", "infm_sota2", "mini-parquet"]
