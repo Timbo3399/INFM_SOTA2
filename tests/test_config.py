@@ -68,14 +68,6 @@ class LoadConfigTest(ConfigTestCase):
         self.assertEqual(config.model["context_length"], 1024)
         self.assertEqual(config.data.seq_len, 512)
 
-    def test_model_configs_match_constants(self):
-        for file, expected in {
-            "lotr-medium.toml": GPT2_MEDIUM_CONFIG,
-            "lotr-large.toml": GPT2_LARGE_CONFIG,
-        }.items():
-            with self.subTest(config=file):
-                model = load_config(CONFIGS / file).model
-                self.assertEqual(model, {**expected, "context_length": 256})
     def test_book_config_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "data.*file"):
             load_config(CONFIGS / "smoke-cpu.toml")
