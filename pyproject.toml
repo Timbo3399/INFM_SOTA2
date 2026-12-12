@@ -10,6 +10,10 @@ dependencies = [
     "torch==2.14.1",
     "tiktoken==0.14.0",
     "wandb==0.28.1",
+    # Nur für die Chat-API, das Training braucht sie nicht.
+    "fastapi>=0.168.0",
+    "uvicorn>=0.56.0",
+    "pydantic>=2.14.3",
 ]
 
 [dependency-groups]
@@ -22,6 +26,9 @@ dev = [
     "pyright==1.1.414",
     "coverage==7.17.0",
     "nbformat>=5.11.1",
+    # Nur für die API-Tests mit der offiziellen OpenAI-Bibliothek
+    "openai>=3.68.0",
+    "httpx2>=2.18.1",
 ]
 
 [tool.uv]
