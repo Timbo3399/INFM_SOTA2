@@ -116,7 +116,7 @@ _SEARCH = {"learning_rates": list, "batch_sizes": list, "epochs": int}
 def load_config(path: Path) -> RunConfig:
     with path.open("rb") as file:
         raw = tomllib.load(file)
-    top = _table(raw, "", _TOP, optional={"search"})
+    top = _table(raw, "", _TOP, optional={"search", "start_from_pretrained"})
     data = _table(top["data"], "data.", _DATA, optional={"max_chars", "test_files"})
     test_files = data.pop("test_files", None)
     max_chars = data.pop("max_chars", None)
