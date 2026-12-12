@@ -14,6 +14,7 @@ import torch
 from torch import Tensor, nn
 
 from infm_sota2.data import TextSplits
+from infm_sota2.instruct import InstructSplits  # gleiche Schnittstelle wie TextSplits
 from infm_sota2.loop import evaluate
 
 
@@ -110,7 +111,7 @@ def longest_copied_span(text: str, reference: str) -> str:
 class ModelReport:
     def __init__(
         self,
-        data: TextSplits,
+        data: TextSplits | InstructSplits,
         device: torch.device,
         batch_size: int,
         seed: int,

@@ -88,7 +88,7 @@ class ScriptFilesTest(unittest.TestCase):
 
     def test_search_array_matches_grid(self):
         job = (SLURM / "search.sbatch").read_text(encoding="utf-8")
-        with (CONFIGS / "lotr-small-search.toml").open("rb") as file:
+        with (CONFIGS / "search.toml").open("rb") as file:
             search = tomllib.load(file)["search"]
 
         match = re.search(r"^#SBATCH --array=0-(\d+)%\d+$", job, re.MULTILINE)
@@ -316,6 +316,15 @@ class JobScriptTest(unittest.TestCase):
 
     def test_search_job_refuses_foreign_directory(self):
         result = run_bash([str(SLURM / "search.sbatch")], self.env, self.foreign)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Klon", result.stderr)
+        self.assertFalse(self.calls.exists(), "srun wurde aufgerufen")
+
+    def test_train_instruct_job_refuses_foreign_directory(self):
+        result = run_bash(
+            [str(SLURM / "train_instruct.sbatch")], self.env, self.foreign
+        )
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Klon", result.stderr)

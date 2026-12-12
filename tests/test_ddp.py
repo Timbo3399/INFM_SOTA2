@@ -32,6 +32,7 @@ SETTINGS = TrainSettings(
     weight_decay=0.1,
     grad_clip=1.0,
     eval_every=5,
+    log_every=0,
     precision="fp32",
     compile_backend=None,
     fused_adamw=False,

@@ -2,7 +2,7 @@
 
 Diese Anleitung bringt jede Person aus der Gruppe auf den Cluster DACHS der Hochschule Esslingen. Alle richten die Umgebung mit demselben Skript ein und starten die Jobs mit denselben Befehlen. In keinem Skript steht ein Name oder ein Pfad einer Person. Welche Läufe es gibt und warum, steht in [Woche 6: Pre-Training auf dem Cluster](cluster-training.md).
 
-Der Weg: Konto anlegen, per SSH einloggen, Repo klonen, `bash slurm/setup.sh`, Job 1, Smoke-Lauf, dann die Läufe mit dem Buch.
+Der Weg: Konto anlegen, per SSH einloggen, Repo klonen, `bash slurm/setup.sh`, Job 1, Smoke-Lauf, dann die Läufe mit eigenen Parquet-Daten.
 
 ## Was DACHS bietet
 
@@ -90,10 +90,10 @@ Das Skript meldet „bereit für den Smoke-Lauf“. Für weitere Trainingsläufe
 
 Lege die heruntergeladenen Parquet-Dateien unter `data/` ab. Jede Datei braucht
 eine String-Spalte namens `text`. In `configs/Custom-parquet.toml` stehen die
-Pfade oder Globs f?r Training und Validierung und optional f?r den Test. Sie
+Pfade oder Globs für Training und Validierung und optional für den Test. Sie
 sind relativ zum Datenordner. Ohne Testdateien bilden die letzten 20 % der
-Validierungszeilen den Test-Split. Die fr?heren Buch-TOMLs dokumentieren die
-damaligen L?ufe. F?r neue Jobs gilt das Format der Custom-Konfiguration.
+Validierungszeilen den Test-Split. `configs/smoke-cpu.toml` und
+`configs/smoke.toml` nutzen die kleinen Dateien aus `mini-parquet`.
 
 Statt eigener Dateien geht auch ein Datensatz von Hugging Face: `dataset =
 "<ID>"` unter `[data]` setzen, die Muster beziehen sich dann auf die Dateien im
@@ -119,6 +119,32 @@ Ohne W&B vor dem Abschicken `export WANDB_MODE=disabled` setzen. `sbatch` gibt d
 ```bash
 uv run wandb sync wandb/offline-run-*
 ```
+
+### SmolTalk für Instruction-Tuning
+
+Die Anleitung zum Loslegen steht in [instruct-quickstart.md](instruct-quickstart.md).
+
+Das Instruction-Tuning braucht PyArrow und den Datensatz SmolTalk, beides auf dem Login-Knoten im eigenen Klon. `uv sync` entfernt PyArrow wieder, dann den ersten Befehl erneut ausführen:
+
+```bash
+uv pip install --python .venv/bin/python pyarrow
+uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk --repo-type dataset --include "data/all/*" --local-dir data/smoltalk
+```
+
+Für echtes Fine-Tuning zusätzlich die GPT-2-Gewichte laden. `.venv/bin/python` statt `uv run`, damit uv nicht synchronisiert und PyArrow entfernt:
+
+```bash
+.venv/bin/python -c "from pathlib import Path; from infm_sota2.model import GPT2_SMALL_WEIGHTS_SHA256, GPT2_SMALL_WEIGHTS_URL, download_weights; download_weights(GPT2_SMALL_WEIGHTS_URL, GPT2_SMALL_WEIGHTS_SHA256, Path('data/gpt2-small-124M.pth'))"
+```
+
+Danach genügt `sbatch slurm/train_instruct.sbatch`. Ohne weitere Angaben trainiert der Job mit `configs/smoltalk-small.toml` auf den ersten 50000 Beispielen, allerdings mit Zufallsgewichten. Ab GPT-2 Small:
+
+```bash
+WANDB_MODE=offline sbatch --time=04:00:00 slurm/train_instruct.sbatch \
+  --config configs/smoltalk-small-pretrained.toml --limit 50000
+```
+
+Mehr Beispiele oder eine andere Konfiguration übergibt man hinter dem Skript, etwa `sbatch slurm/train_instruct.sbatch --limit 100000`. Fehlt PyArrow, SmolTalk oder beim Warmstart die GPT-2-Gewichte, bricht der Job vor dem Training ab und nennt die Befehle oben. Einrichtung, Läufe und Auswertung stehen in [instruct-quickstart.md](instruct-quickstart.md).
 
 ### Daten in einem anderen Ordner
 
@@ -182,19 +208,13 @@ Abgeschickt wird immer aus dem eigenen Klon, weil die Jobs dort Code, `.venv` un
 |---|---|---|
 | Job 1: Umgebung prüfen, Benchmark | `sbatch slurm/check.sbatch` | Nr. 1 |
 | Netz zwischen zwei Knoten | `sbatch --nodes=2 slurm/check.sbatch` | |
-| Smoke-Lauf | `sbatch slurm/train.sbatch --config configs/Custom-parquet.toml` | |
-| Smoke-Lauf auf zwei Knoten | `sbatch --nodes=2 slurm/train.sbatch --config configs/Custom-parquet.toml` | |
-| Einstellungen aus Woche 4 | `sbatch slurm/train.sbatch --config configs/lotr-small-week4.toml` | Nr. 2 |
-| Optimiert | `sbatch slurm/train.sbatch --config configs/lotr-small.toml` | Nr. 3 |
-| Suche nach Batchgröße und Lernrate | `sbatch slurm/search.sbatch` | Nr. 4 |
-| Skalierung | `sbatch --nodes=1 slurm/train.sbatch --config configs/lotr-small-scaling.toml`, dann mit `--nodes=2` und `--nodes=4` | Nr. 5 |
-| Hauptlauf | `sbatch --nodes=2 slurm/train.sbatch --config configs/lotr-small-main.toml` | Nr. 6 |
-| GPT-2 Medium | `sbatch --nodes=2 slurm/train.sbatch --config configs/lotr-medium.toml` | Nr. 7 |
-| GPT-2 Large, optional | `sbatch --nodes=2 slurm/train.sbatch --config configs/lotr-large.toml` | Nr. 8 |
+| Smoke-Lauf | `sbatch slurm/train.sbatch --config configs/smoke-cpu.toml` | |
+| Smoke-Lauf auf zwei Knoten | `sbatch --nodes=2 slurm/train.sbatch --config configs/smoke-cpu.toml` | |
+| Suche nach Batchgröße und Lernrate | `sbatch slurm/search.sbatch` | |
+| Instruction-Tuning mit SmolTalk | `sbatch slurm/train_instruct.sbatch` | |
+| Instruction-Tuning ab GPT-2 Small | `sbatch slurm/train_instruct.sbatch --config configs/smoltalk-small-pretrained.toml --limit 50000` | |
 
-Der Smoke-Lauf braucht nur das Mini-Buch und dauert wenige Minuten. Er ist bestanden, wenn der Job ohne Fehler endet, der Validierungs-Loss sinkt und eine JSON-Datei unter `results/` liegt. Nach jeder Änderung an einem Jobskript läuft er zuerst.
-
-Nr. 5 bis 8 bauen auf der Suche auf. Wer die Suche auswertet, trägt die beste Lernrate für Batch 32 in `lotr-small-scaling.toml` ein und die beste Kombination in `lotr-small-main.toml`, Medium und Large leiten ihre Lernrate davon ab. Danach committen und pushen, damit alle mit denselben Werten trainieren.
+Der Smoke-Lauf braucht nur die Parquet-Dateien aus `mini-parquet` und dauert wenige Minuten. Er ist bestanden, wenn der Job ohne Fehler endet, der Validierungs-Loss sinkt und eine JSON-Datei unter `results/` liegt. Nach jeder Änderung an einem Jobskript läuft er zuerst.
 
 ## 6. Logs und Ergebnisse
 
@@ -224,7 +244,9 @@ Dann wie immer auf einem Branch committen und einen Pull Request stellen. Auf de
 | `Keine .venv in ...` | Einrichtung fehlt oder Job aus dem falschen Ordner | im Klon `bash slurm/setup.sh`, aus dem Klon abschicken |
 | Meldung, dass der Ordner kein Klon ist | `sbatch` außerhalb des Klons aufgerufen | erst `cd` in den Klon |
 | Job endet sofort, in `logs/` liegt kein Log | Slurm legt das Log in `logs/` unter dem Ordner an, aus dem der Job kam. Fehlt der Ordner dort, gibt es kein Log. | aus dem Klon abschicken, `setup.sh` legt `logs/` an. `sacct -j <Job-ID>` zeigt den Zustand. |
-| `FileNotFoundError` mit einem Pfad in `data/` | Parquet-Dateien fehlen oder `SOTA2_DATA_DIR` zeigt woandershin | Buchtext hochladen, `setup.sh` prüft das |
+| `FileNotFoundError` mit einem Pfad in `data/` | Parquet-Dateien fehlen oder `SOTA2_DATA_DIR` zeigt woandershin | Parquet-Dateien ablegen, `setup.sh` prüft das |
+| `FileNotFoundError` mit `data/smoltalk` | SmolTalk fehlt | Download-Befehl aus dem Job-Log, siehe oben |
+| `RuntimeError: Parquet input requires PyArrow` | PyArrow fehlt in der `.venv` | `uv pip install --python .venv/bin/python pyarrow` |
 | W&B bricht ab, weil kein API-Key da ist | kein Login auf dem Cluster | `uv run wandb login --verify` oder `export WANDB_MODE=disabled` |
 | `The NVIDIA driver on your system is too old` | Treiber kann kein CUDA 13 | Job 1 zeigt den Treiber, Timo entscheidet über einen anderen CUDA-Index (README, Abschnitt „Versionen“) |
 | `Disk quota exceeded` | Home-Verzeichnis voll | `uv cache clean`, alte Checkpoints löschen |

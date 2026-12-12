@@ -7,7 +7,7 @@ from unittest import TestCase
 from infm_sota2.config import load_config, with_grid
 
 CONFIGS = Path(__file__).resolve().parent.parent / "configs"
-SMOKE_CPU = (CONFIGS / "Custom-parquet.toml").read_text(encoding="utf-8")
+SMOKE_CPU = (CONFIGS / "smoke-cpu.toml").read_text(encoding="utf-8")
 SEARCH = """
 [search]
 learning_rates = [1e-4, 3e-4, 1e-3, 3e-3]
@@ -29,14 +29,14 @@ class ConfigTestCase(TestCase):
         return load_config(path)
 
     def changed(self, old: str, new: str) -> str:
-        """Custom-parquet.toml mit genau einer Änderung."""
+        """smoke-cpu.toml mit genau einer Änderung."""
         self.assertEqual(SMOKE_CPU.count(old), 1, old)
         return SMOKE_CPU.replace(old, new)
 
 
 class LoadConfigTest(ConfigTestCase):
     def test_loads_smoke_cpu_config(self):
-        config = load_config(CONFIGS / "Custom-parquet.toml")
+        config = load_config(CONFIGS / "smoke-cpu.toml")
 
         self.assertEqual(config.name, "smoke-cpu")
         self.assertEqual(config.train.compile_backend, "eager")
@@ -45,18 +45,41 @@ class LoadConfigTest(ConfigTestCase):
         self.assertIsNone(config.search)
         self.assertIsNone(config.data.max_chars)
 
-    def test_every_custom_config_loads(self):
-        for path in sorted(CONFIGS.glob("Custom-*.toml")):
+    def test_every_config_file_loads(self):
+        for path in sorted(CONFIGS.glob("*.toml")):
             with self.subTest(config=path.name):
                 load_config(path)
 
-    def test_book_config_is_rejected(self):
+    def test_book_config_key_is_rejected(self):
+        text = self.changed(
+            'train_files = "smoke-train.parquet"\n', 'file = "mini-book.txt"\n'
+        )
+
         with self.assertRaisesRegex(ValueError, "data.*file"):
-            load_config(CONFIGS / "smoke-cpu.toml")
+            self.load(text)
 
     def test_test_files_is_optional(self):
         config = self.load(self.changed('test_files = "smoke-test.parquet"\n', ""))
         self.assertIsNone(config.data.test_files)
+
+    def test_smoltalk_config_points_to_parquet_folder(self):
+        config = load_config(CONFIGS / "smoltalk-small.toml")
+
+        self.assertEqual(config.data.instruct_files, "smoltalk/data/all")
+        self.assertEqual(config.group, "week6-instruct")
+        self.assertEqual(config.data.seq_len, 256)
+        self.assertEqual(config.data.train_ratio, 0.9)
+
+    # Der Warmstart-Schlüssel ist optional, bestehende Läufe bleiben beim Zufallsstart.
+    def test_start_from_pretrained_defaults_to_false(self):
+        self.assertFalse(load_config(CONFIGS / "smoke-cpu.toml").start_from_pretrained)
+
+    def test_smoltalk_pretrained_config_starts_from_gpt2(self):
+        config = load_config(CONFIGS / "smoltalk-small-pretrained.toml")
+
+        self.assertTrue(config.start_from_pretrained)
+        self.assertEqual(config.model["context_length"], 1024)
+        self.assertEqual(config.data.seq_len, 512)
 
     def test_missing_key_is_named(self):
         with self.assertRaisesRegex(ValueError, "epochs"):
@@ -104,6 +127,21 @@ class LoadConfigTest(ConfigTestCase):
         text = self.changed('compile_backend = "eager"', 'compile_backend = "none"')
 
         self.assertIsNone(self.load(text).train.compile_backend)
+
+    # Der Log-Schlüssel ist optional, ohne ihn loggt ein Lauf nur bei der Prüfung.
+    def test_log_every_defaults_to_zero(self):
+        self.assertEqual(self.load(SMOKE_CPU).train.log_every, 0)
+
+    def test_log_every_can_be_set(self):
+        text = self.changed("eval_every = 5\n", "eval_every = 5\nlog_every = 250\n")
+
+        self.assertEqual(self.load(text).train.log_every, 250)
+
+    def test_negative_log_every_is_an_error(self):
+        text = self.changed("eval_every = 5\n", "eval_every = 5\nlog_every = -1\n")
+
+        with self.assertRaisesRegex(ValueError, "log_every"):
+            self.load(text)
 
     def test_max_chars_table_is_optional(self):
         table = "\n[data.max_chars]\ntrain = 300\nval = 60\ntest = 60\n"
