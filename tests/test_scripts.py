@@ -243,7 +243,9 @@ class SetupTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("fehlt", result.stdout)
-        self.assertIn("bereit für alle Läufe", result.stdout)
+        self.assertIn("ok     GPT-2-Gewichte", result.stdout)
+        self.assertIn("ok     W&B angemeldet", result.stdout)
+        self.assertIn("bereit für den Smoke-Lauf", result.stdout)
 
     def test_setup_uses_sota2_data_dir(self):
         shared = self.base / "shared-data"

@@ -1,4 +1,7 @@
-"""Generate a continuation with a custom-small training checkpoint."""
+"""
+Load a model via --checkpoint, give it an input text via --input and see what next tokes int genereates
+For example "--input I am going to the"
+"""
 
 import argparse
 import os

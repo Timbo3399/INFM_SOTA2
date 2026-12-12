@@ -81,10 +81,10 @@ bash slurm/setup.sh
 - Fehlt uv oder ist es älter als 0.13, installiert es uv nach `~/.local/bin`.
 - Es installiert die Pakete aus `uv.lock` ohne die Notebook-Pakete. Beim ersten Mal sind das mehrere GB für torch.
 - Es füllt den tiktoken-Cache, weil die Rechenknoten womöglich kein Internet haben, und legt den Ordner `logs/` an.
-- Es schreibt das Mini-Buch für den Smoke-Lauf nach `data/`.
-- Es prüft Buchtext, GPT-2-Gewichte und W&B. Für alles, was fehlt, nennt es den Befehl, der es behebt.
+- Es schreibt die Parquet-Dateien für den Smoke-Lauf nach `data/`.
+- Es prüft die GPT-2-Gewichte und die W&B-Einrichtung und zeigt bei Bedarf die nächsten Schritte an.
 
-Die letzte Zeile sagt, wofür die Einrichtung reicht: „bereit für den Smoke-Lauf“ oder „bereit für alle Läufe“. Außerhalb des Klons ändert das Skript nur den eigenen Cache und bei Bedarf uv in `~/.local/bin`. Es darf jederzeit wieder laufen, etwa nach einem `git pull`.
+Das Skript meldet „bereit für den Smoke-Lauf“. Für weitere Trainingsläufe legst du eigene Parquet-Dateien ab und gibst sie in der Laufkonfiguration an. Außerhalb des Klons ändert das Skript nur den eigenen Cache und bei Bedarf uv in `~/.local/bin`. Es darf jederzeit wieder laufen, etwa nach einem `git pull`.
 
 ### Parquet-Daten
 
