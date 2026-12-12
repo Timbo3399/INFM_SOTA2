@@ -37,6 +37,7 @@ from infm_sota2.env import (
     destroy_distributed,
     init_distributed,
 )
+from infm_sota2.instruct import InstructSplits  # optionale Daten für Instruct-Tuning
 from infm_sota2.loop import TrainResult, load_checkpoint, train
 from infm_sota2.model import (
     GPT2_SMALL_CONFIG,
@@ -64,6 +65,7 @@ def run(
     user: str,
     job_id: str | None,
     repo_dir: Path,
+    data: TextSplits | InstructSplits | None = None,
     init_checkpoint: Path | None = None,
 ) -> dict[str, object]:
     """Ein Lauf von den Daten bis zur JSON-Datei, gibt den Datensatz zurück.
@@ -72,7 +74,9 @@ def run(
     nur mit und geben ``{}`` zurück. Bei ``FloatingPointError`` (Loss NaN) und
     ``torch.OutOfMemoryError`` landet der Lauf mit dem Fehler und ohne Loss in der
     Datei, danach geht der Fehler weiter. So bleibt ein gescheiterter Lauf in der
-    Auswertung sichtbar.
+    Auswertung sichtbar. ``data`` ersetzt die Parquet-Daten, etwa für Instruction-
+    Tuning; ohne ``data`` liest der Lauf ``config.data``. Mit ``init_checkpoint``
+    startet das Training von gespeicherten Gewichten.
     """
     if config.train.precision == "fp16-mixed" and env.device.type != "cuda":
         raise ValueError("fp16-mixed needs CUDA (GradScaler)")
@@ -85,7 +89,20 @@ def run(
                 f"The output checkpoint would overwrite {init_checkpoint}. "
                 "Change the run name in the config or set save_checkpoint = false."
             )
-    data = TextSplits.from_parquet(env.data_dir, **asdict(config.data))
+    if data is None:
+        if config.data.train_files is None or config.data.val_files is None:
+            raise ValueError(
+                "Training without data needs [data].train_files and [data].val_files; "
+                "for [data].instruct_files use scripts/train_instruct.py."
+            )
+        data = TextSplits.from_parquet(
+            env.data_dir,
+            train_files=config.data.train_files,
+            val_files=config.data.val_files,
+            test_files=config.data.test_files,
+            seq_len=config.data.seq_len,
+            max_chars=config.data.max_chars,
+        )
 
     main_process = env.rank == 0
     context_length = config.model["context_length"]
@@ -119,9 +136,24 @@ def run(
             del pretrained
             record["pretrained"] = _report_entry(report, PRETRAINED)
 
-        model = build_model(
-            MODEL_CLASSES[config.model_class], config.model, config.seed, env.device
-        )
+        model_cls = MODEL_CLASSES[config.model_class]
+        if config.start_from_pretrained:
+            # Warmstart: GPT-2-Gewichte laden statt zufällig initialisieren.
+            if context_length != GPT2_SMALL_CONFIG["context_length"]:
+                raise ValueError(
+                    "start_from_pretrained needs model.context_length "
+                    f"{GPT2_SMALL_CONFIG['context_length']}, got {context_length}"
+                )
+            # Seed wie build_model, damit Dropout reproduzierbar bleibt.
+            torch.manual_seed(config.seed)
+            weights = download_weights(
+                GPT2_SMALL_WEIGHTS_URL,
+                GPT2_SMALL_WEIGHTS_SHA256,
+                env.data_dir / PRETRAINED_FILE,
+            )
+            model = load_pretrained(model_cls, config.model, weights, env.device)
+        else:
+            model = build_model(model_cls, config.model, config.seed, env.device)
         if init_checkpoint is not None:
             load_checkpoint(init_checkpoint, model)
         if env.device.type == "cuda":
@@ -173,7 +205,8 @@ def run(
 def fit(
     env: Environment,
     model: nn.Module,
-    data: TextSplits,
+    # InstructSplits bietet dieselbe kleine Schnittstelle wie TextSplits.
+    data: TextSplits | InstructSplits,
     settings: TrainSettings,
     seed: int,
     name: str,
@@ -261,6 +294,7 @@ def fit(
         env.device,
         epochs=settings.epochs,
         eval_every=settings.eval_every,
+        log_every=settings.log_every,
         grad_clip=settings.grad_clip,
         precision=settings.precision,
         checkpoint_path=checkpoint_path,

@@ -12,7 +12,7 @@
 
 # Lauf Nr. 4: Suche nach Lernrate und Batchgröße als Job-Array. Jede Aufgabe ist ein
 # eigener Job auf einer GPU und trainiert die Kombination Nr. SLURM_ARRAY_TASK_ID
-# aus configs/lotr-small-search.toml, höchstens 4 laufen gleichzeitig.
+# aus configs/search.toml, höchstens 4 laufen gleichzeitig.
 #   sbatch slurm/search.sbatch
 set -euo pipefail
 
@@ -27,5 +27,5 @@ source slurm/common.sh
 # auf demselben Knoten landen
 srun --kill-on-bad-exit=1 torchrun --standalone --nproc-per-node=1 \
   -m infm_sota2 train \
-  --config configs/lotr-small-search.toml \
+  --config configs/search.toml \
   --grid-index "$SLURM_ARRAY_TASK_ID"
