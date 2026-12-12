@@ -4,7 +4,7 @@ import sys
 import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest import TestCase
+from unittest import TestCase, mock
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -382,6 +382,36 @@ class ParquetSplitsTest(TestCase):
             TextSplits.from_parquet(
                 self.directory, "train.parquet", "val.parquet", None, seq_len=2
             )
+
+    def test_downloads_hugging_face_dataset_only_once(self):
+        calls = []
+
+        def fake_download(repo_id, repo_type, local_dir, allow_patterns):
+            calls.append((repo_id, repo_type, allow_patterns))
+            local_dir.mkdir(parents=True, exist_ok=True)
+            pq.write_table(
+                pa.table({"text": [f"document {i}" for i in range(6)]}),
+                local_dir / "train.parquet",
+            )
+
+        def load() -> TextSplits:
+            return TextSplits.from_parquet(
+                self.directory,
+                "train.parquet",
+                "train.parquet",
+                None,
+                seq_len=1,
+                dataset="org/name",
+            )
+
+        with mock.patch("huggingface_hub.snapshot_download", fake_download):
+            load()
+            splits = load()  # zweiter Lauf: Dateien liegen schon lokal
+
+        expected = ("org/name", "dataset", ["train.parquet", "train.parquet"])
+        self.assertEqual(calls, [expected])
+        self.assertTrue((self.directory / "org/name/train.parquet").is_file())
+        self.assertEqual(splits.train.count("document"), 6)
 
 
 class BPEDatasetTest(TestCase):

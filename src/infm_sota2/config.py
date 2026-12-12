@@ -25,6 +25,7 @@ class DataSettings:
     val_ratio: float | None
     seq_len: int
     max_chars: dict[str, int] | None  # optionale Tabelle [data.max_chars]
+    dataset: str | None = None  # optionale Hugging-Face-ID, Dateien unter data/<ID>/
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ _DATA = {
     "val_ratio": float,
     "seq_len": int,
     "max_chars": dict,
+    "dataset": str,
 }
 _MAX_CHARS = {"train": int, "val": int, "test": int}
 _MODEL = {key: type(value) for key, value in GPT2_SMALL_CONFIG.items()}
@@ -152,6 +154,7 @@ def load_config(path: Path) -> RunConfig:
             "train_ratio",
             "val_ratio",
             "max_chars",
+            "dataset",
         },
     )
     _check_data_files(data)

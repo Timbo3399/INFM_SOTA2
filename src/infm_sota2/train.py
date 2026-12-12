@@ -102,6 +102,7 @@ def run(
             test_files=config.data.test_files,
             seq_len=config.data.seq_len,
             max_chars=config.data.max_chars,
+            dataset=config.data.dataset,
         )
 
     main_process = env.rank == 0
