@@ -36,8 +36,8 @@ echo "UV_NO_DEV=${UV_NO_DEV:-} $*" >> "$CALL_LOG"
 case "$1" in
   --version) echo "uv ${FAKE_UV_VERSION:-0.13.9} (fake)" ;;
   run)
-    if [[ "$*" == "run python -m infm_sota2 mini-book "* ]]; then
-      exec "$TEST_PYTHON" -m infm_sota2 mini-book "${@:6}"
+    if [[ "$*" == "run python -m infm_sota2 mini-parquet "* ]]; then
+      exec "$TEST_PYTHON" -m infm_sota2 mini-parquet "${@:6}"
     fi ;;
 esac
 """
@@ -218,24 +218,23 @@ class SetupTest(unittest.TestCase):
         script = str(self.clone / "slurm" / "setup.sh")
         return run_bash([script], {**self.env, **extra}, self.base)
 
-    def test_setup_without_book_is_ready_for_smoke_run(self):
+    def test_setup_without_weights_is_ready_for_smoke_run(self):
         result = self.run_setup()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.clone / "data" / "mini-book.txt").is_file())
+        self.assertTrue((self.clone / "data" / "smoke-train.parquet").is_file())
         self.assertTrue((self.clone / "logs").is_dir())
         calls = self.calls.read_text("utf-8")
         self.assertIn("UV_NO_DEV=1 sync --no-dev --locked", calls)
-        self.assertIn("run python -m infm_sota2 mini-book data\n", calls)
-        self.assertIn("scp", result.stdout)
+        self.assertIn("run python -m infm_sota2 mini-parquet data\n", calls)
+        self.assertIn("Parquet-Dateien", result.stdout)
         self.assertIn("download_weights", result.stdout)
         self.assertIn("export WANDB_MODE=disabled", result.stdout)
         self.assertIn("bereit für den Smoke-Lauf", result.stdout)
 
-    def test_setup_with_book_weights_and_wandb_is_ready_for_all_runs(self):
+    def test_setup_with_weights_and_wandb_is_ready_for_smoke_run(self):
         data = self.clone / "data"
         data.mkdir()
-        (data / "The-lord-of-the-rings.txt").write_text("Platzhalter\n", "utf-8")
         (data / "gpt2-small-124M.pth").write_bytes(b"")
         netrc = "machine api.wandb.ai\n  login user\n  password key\n"
         (self.home / ".netrc").write_text(netrc, encoding="utf-8")
@@ -244,7 +243,9 @@ class SetupTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("fehlt", result.stdout)
-        self.assertIn("bereit für alle Läufe", result.stdout)
+        self.assertIn("ok     GPT-2-Gewichte", result.stdout)
+        self.assertIn("ok     W&B angemeldet", result.stdout)
+        self.assertIn("bereit für den Smoke-Lauf", result.stdout)
 
     def test_setup_uses_sota2_data_dir(self):
         shared = self.base / "shared-data"
@@ -252,7 +253,7 @@ class SetupTest(unittest.TestCase):
         result = self.run_setup(SOTA2_DATA_DIR=str(shared), WANDB_MODE="disabled")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((shared / "mini-book.txt").is_file())
+        self.assertTrue((shared / "smoke-train.parquet").is_file())
         self.assertFalse((self.clone / "data").exists())
         self.assertNotIn("W&B-Login", result.stdout)
 

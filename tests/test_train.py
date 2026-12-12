@@ -12,7 +12,7 @@ from unittest import TestCase, mock
 import torch
 
 from infm_sota2.config import RunConfig, TrainSettings, load_config, with_grid
-from infm_sota2.data import TextSplits
+from infm_sota2.data import TextSplits, write_smoke_parquet
 from infm_sota2.env import Environment
 from infm_sota2.loop import TrainResult, evaluate, train
 from infm_sota2.model import (
@@ -25,11 +25,11 @@ from infm_sota2.train import fit, run
 from tests.helpers import MINI_BOOK, TINY_CONFIG, local_env, tiny_model, write_mini_book
 
 ROOT = Path(__file__).resolve().parent.parent
-SMOKE_CPU = load_config(ROOT / "configs" / "smoke-cpu.toml")
+SMOKE_CPU = load_config(ROOT / "configs" / "Custom-parquet.toml")
 
 
 def step2_config(config: RunConfig) -> RunConfig:
-    """smoke-cpu.toml ohne die Optionen, die erst mit Schritt 3 kommen."""
+    """Custom-parquet.toml ohne die Optionen, die erst mit Schritt 3 kommen."""
     return replace(
         config, train=replace(config.train, precision="fp32", compile_backend=None)
     )
@@ -60,7 +60,7 @@ class TrainRunTest(TestCase):
 
     def test_smoke_run_without_wandb_writes_result(self):
         self.env.data_dir.mkdir()
-        write_mini_book(self.env.data_dir)
+        write_smoke_parquet(self.env.data_dir)
 
         record = self.run_quietly(step2_config(SMOKE_CPU))
 
@@ -78,7 +78,7 @@ class TrainRunTest(TestCase):
     def test_record_keeps_its_keys(self):
         # Das Notebook von Woche 6 liest diese Schlüssel aus jeder Datei
         self.env.data_dir.mkdir()
-        write_mini_book(self.env.data_dir)
+        write_smoke_parquet(self.env.data_dir)
 
         record = self.run_quietly(step2_config(SMOKE_CPU))
 
@@ -104,12 +104,12 @@ class TrainRunTest(TestCase):
             {"world_size", "gpu", "git_commit"}, set(record["environment"])
         )
 
-    def test_missing_book_names_path_and_hint(self):
+    def test_missing_shards_names_path_and_hint(self):
         with self.assertRaises(FileNotFoundError) as caught:
             self.run_quietly(step2_config(SMOKE_CPU))
 
         message = str(caught.exception)
-        self.assertIn(str(self.env.data_dir / "mini-book.txt"), message)
+        self.assertIn(str(self.env.data_dir / "smoke-train.parquet"), message)
         self.assertIn("SOTA2_DATA_DIR", message)
         self.assertIn("slurm/setup.sh", message)
 
@@ -126,7 +126,7 @@ class TrainRunTest(TestCase):
 
     def test_failed_training_writes_error_record(self):
         self.env.data_dir.mkdir()
-        write_mini_book(self.env.data_dir)
+        write_smoke_parquet(self.env.data_dir)
         nan = FloatingPointError("loss is nan at step 3")
 
         with (
@@ -144,7 +144,7 @@ class TrainRunTest(TestCase):
     def test_pretrained_model_is_measured_too(self):
         # Statt der OpenAI-Gewichte ein winziges Modell mit 1024 Tokens Kontext
         self.env.data_dir.mkdir()
-        write_mini_book(self.env.data_dir)
+        write_smoke_parquet(self.env.data_dir)
         tiny = GPTModel({**TINY_CONFIG, "vocab_size": 50257, "context_length": 1024})
         config = replace(step2_config(SMOKE_CPU), evaluate_pretrained=True)
 
@@ -203,7 +203,7 @@ class TrainRunTest(TestCase):
 
     def test_smoke_run_with_bf16_and_compile(self):
         self.env.data_dir.mkdir()
-        write_mini_book(self.env.data_dir)
+        write_smoke_parquet(self.env.data_dir)
 
         record = self.run_quietly(SMOKE_CPU)  # bf16-mixed und eager, unverändert
 
@@ -216,7 +216,7 @@ class TrainRunTest(TestCase):
 
     def test_out_of_memory_writes_error_record(self):
         self.env.data_dir.mkdir()
-        write_mini_book(self.env.data_dir)
+        write_smoke_parquet(self.env.data_dir)
         oom = torch.OutOfMemoryError("CUDA out of memory (simuliert)")
 
         with (
@@ -232,13 +232,13 @@ class TrainRunTest(TestCase):
 
     def test_grid_run_uses_search_settings(self):
         self.env.data_dir.mkdir()
-        write_mini_book(self.env.data_dir)
+        write_smoke_parquet(self.env.data_dir)
         search = (
             "\n[search]\nlearning_rates = [1e-3, 1e-2]\n"
             "batch_sizes = [2, 4]\nepochs = 1\n"
         )
         path = self.base / "search.toml"
-        text = (ROOT / "configs" / "smoke-cpu.toml").read_text(encoding="utf-8")
+        text = (ROOT / "configs" / "Custom-parquet.toml").read_text(encoding="utf-8")
         path.write_text(text + search, encoding="utf-8")
 
         record = self.run_quietly(with_grid(load_config(path), 1))

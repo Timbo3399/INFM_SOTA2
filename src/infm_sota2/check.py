@@ -29,8 +29,6 @@ from infm_sota2.env import (
     init_distributed,
 )
 
-# Eingaben im Datenordner, siehe docs/dachs.md
-INPUT_FILES = ("mini-book.txt", "The-lord-of-the-rings.txt", "gpt2-small-124M.pth")
 # W&B und PyPI: Was ein Job aus dem Internet bräuchte
 INTERNET_HOSTS = ("api.wandb.ai", "pypi.org")
 INTERNET_TIMEOUT_S = 5
@@ -55,7 +53,12 @@ def collect_info(env: Environment, check_internet: bool) -> dict[str, object]:
         "internet": _internet() if check_internet else None,
         "tiktoken_cache": _tiktoken_cache(),
         "data_dir": str(env.data_dir),
-        "data_files": [name for name in INPUT_FILES if (env.data_dir / name).is_file()],
+        "data_files": sorted(
+            str(path.relative_to(env.data_dir))
+            for path in env.data_dir.rglob("*")
+            if (path.suffix.lower() == ".parquet" or path.name == "gpt2-small-124M.pth")
+            and path.is_file()
+        ),
     }
 
 

@@ -81,22 +81,19 @@ bash slurm/setup.sh
 - Fehlt uv oder ist es älter als 0.13, installiert es uv nach `~/.local/bin`.
 - Es installiert die Pakete aus `uv.lock` ohne die Notebook-Pakete. Beim ersten Mal sind das mehrere GB für torch.
 - Es füllt den tiktoken-Cache, weil die Rechenknoten womöglich kein Internet haben, und legt den Ordner `logs/` an.
-- Es schreibt das Mini-Buch für den Smoke-Lauf nach `data/`.
-- Es prüft Buchtext, GPT-2-Gewichte und W&B. Für alles, was fehlt, nennt es den Befehl, der es behebt.
+- Es schreibt die Parquet-Dateien für den Smoke-Lauf nach `data/`.
+- Es prüft die GPT-2-Gewichte und die W&B-Einrichtung und zeigt bei Bedarf die nächsten Schritte an.
 
-Die letzte Zeile sagt, wofür die Einrichtung reicht: „bereit für den Smoke-Lauf“ oder „bereit für alle Läufe“. Außerhalb des Klons ändert das Skript nur den eigenen Cache und bei Bedarf uv in `~/.local/bin`. Es darf jederzeit wieder laufen, etwa nach einem `git pull`.
+Das Skript meldet „bereit für den Smoke-Lauf“. Für weitere Trainingsläufe legst du eigene Parquet-Dateien ab und gibst sie in der Laufkonfiguration an. Außerhalb des Klons ändert das Skript nur den eigenen Cache und bei Bedarf uv in `~/.local/bin`. Es darf jederzeit wieder laufen, etwa nach einem `git pull`.
 
-### Buchtext
+### Parquet-Daten
 
-Der Text von *The Lord of the Rings* ist urheberrechtlich geschützt. Wer mit dem Buch trainiert, legt die eigene Kopie als `data/The-lord-of-the-rings.txt` in den eigenen Klon. Es ist dieselbe Datei wie in Woche 4 ([Anleitung](../old/docs/lotr-training.md)). `data/` steht in der `.gitignore`, die Datei kommt nie ins Repo.
-
-Hochladen geht per Ziehen in VS Code oder aus der PowerShell, im Ordner mit der Datei:
-
-```powershell
-scp The-lord-of-the-rings.txt dachs:INFM_SOTA2/data/
-```
-
-Das Ziel gilt, wenn der Klon direkt im Home-Verzeichnis liegt. `setup.sh` gibt den Befehl mit dem genauen Pfad aus.
+Lege die heruntergeladenen Parquet-Dateien unter `data/` ab. Jede Datei braucht
+eine String-Spalte namens `text`. In `configs/Custom-parquet.toml` stehen die
+Pfade oder Globs f?r Training und Validierung und optional f?r den Test. Sie
+sind relativ zum Datenordner. Ohne Testdateien bilden die letzten 20 % der
+Validierungszeilen den Test-Split. Die fr?heren Buch-TOMLs dokumentieren die
+damaligen L?ufe. F?r neue Jobs gilt das Format der Custom-Konfiguration.
 
 ### GPT-2-Gewichte
 
@@ -144,11 +141,11 @@ Mehr Beispiele oder eine andere Konfiguration übergibt man hinter dem Skript, e
 
 ### Daten in einem anderen Ordner
 
-Zeigt die Umgebungsvariable `SOTA2_DATA_DIR` auf einen Ordner, nehmen `setup.sh` und die Jobs ihn statt `data/`. Wer das will, trägt die Variable in `~/.bashrc` ein und führt `setup.sh` noch einmal aus. Der Ordner muss beschreibbar sein, weil `setup.sh` dort das Mini-Buch ablegt. Checkpoints, Logs und Ergebnisse landen immer im eigenen Klon.
+Zeigt die Umgebungsvariable `SOTA2_DATA_DIR` auf einen Ordner, nehmen `setup.sh` und die Jobs ihn statt `data/`. Wer das will, trägt die Variable in `~/.bashrc` ein und führt `setup.sh` noch einmal aus. Der Ordner muss beschreibbar sein, weil `setup.sh` dort die Smoke-Dateien ablegt. Checkpoints, Logs und Ergebnisse landen immer im eigenen Klon.
 
 ### Gemeinsamer Workspace
 
-Die Gruppe kann Buchtext und Gewichte auch einmal in einem Workspace ablegen statt in jedem Klon. Eine Person legt ihn an, kopiert die Dateien hinein und gibt den anderen Lesezugriff:
+Die Gruppe kann Parquet-Dateien und Gewichte auch einmal in einem Workspace ablegen statt in jedem Klon. Eine Person legt ihn an, kopiert die Dateien hinein und gibt den anderen Lesezugriff:
 
 ```bash
 ws_allocate sota2-data 30                     # 30 Tage, verlängern mit ws_extend sota2-data 30
@@ -159,7 +156,7 @@ ws_find sota2-data                            # Pfad des Workspace
 Die anderen verlinken die Dateien in ihr eigenes `data/`, mit dem Pfad aus `ws_find`:
 
 ```bash
-ln -s <Pfad>/The-lord-of-the-rings.txt data/
+ln -s <Pfad>/*.parquet data/
 ln -s <Pfad>/gpt2-small-124M.pth data/
 ```
 
@@ -187,10 +184,10 @@ sacct -j <Job-ID> --format=JobID,JobName,State,Elapsed,MaxRSS   # Zustand, Laufz
 Die Zeilen mit `#SBATCH` oben im Jobskript sind Voreinstellungen. Optionen beim Abschicken haben Vorrang, so wird aus dem Job für einen Knoten einer für zwei:
 
 ```bash
-sbatch --nodes=2 slurm/train.sbatch --config configs/smoke.toml
+sbatch --nodes=2 slurm/train.sbatch --config configs/Custom-parquet.toml
 ```
 
-Alles hinter dem Namen des Skripts bekommt das Skript selbst, hier `--config configs/smoke.toml`.
+Alles hinter dem Namen des Skripts bekommt das Skript selbst, hier `--config configs/Custom-parquet.toml`.
 
 Die Suche nach Batchgröße und Lernrate ist ein Job-Array. `--array=0-11%4` schickt zwölf Aufgaben auf einmal ab, von denen höchstens vier gleichzeitig laufen. Jede Aufgabe ist ein eigener kleiner Job und liest ihre Nummer aus `SLURM_ARRAY_TASK_ID`. `squeue` zeigt sie als `<Job-ID>_<Nummer>`, und `scancel <Job-ID>` bricht alle ab.
 
@@ -204,8 +201,8 @@ Abgeschickt wird immer aus dem eigenen Klon, weil die Jobs dort Code, `.venv` un
 |---|---|---|
 | Job 1: Umgebung prüfen, Benchmark | `sbatch slurm/check.sbatch` | Nr. 1 |
 | Netz zwischen zwei Knoten | `sbatch --nodes=2 slurm/check.sbatch` | |
-| Smoke-Lauf | `sbatch slurm/train.sbatch --config configs/smoke.toml` | |
-| Smoke-Lauf auf zwei Knoten | `sbatch --nodes=2 slurm/train.sbatch --config configs/smoke.toml` | |
+| Smoke-Lauf | `sbatch slurm/train.sbatch --config configs/Custom-parquet.toml` | |
+| Smoke-Lauf auf zwei Knoten | `sbatch --nodes=2 slurm/train.sbatch --config configs/Custom-parquet.toml` | |
 | Einstellungen aus Woche 4 | `sbatch slurm/train.sbatch --config configs/lotr-small-week4.toml` | Nr. 2 |
 | Optimiert | `sbatch slurm/train.sbatch --config configs/lotr-small.toml` | Nr. 3 |
 | Suche nach Batchgröße und Lernrate | `sbatch slurm/search.sbatch` | Nr. 4 |
@@ -251,6 +248,7 @@ Dann wie immer auf einem Branch committen und einen Pull Request stellen. Auf de
 | `FileNotFoundError` mit einem Pfad in `data/` | Buchtext fehlt oder `SOTA2_DATA_DIR` zeigt woandershin | Buchtext hochladen, `setup.sh` prüft das |
 | `FileNotFoundError` mit `data/smoltalk` | SmolTalk fehlt | Download-Befehl aus dem Job-Log, siehe oben |
 | `RuntimeError: Parquet input requires PyArrow` | PyArrow fehlt in der `.venv` | `uv pip install --python .venv/bin/python pyarrow` |
+| `FileNotFoundError` mit einem Pfad in `data/` | Parquet-Dateien fehlen oder `SOTA2_DATA_DIR` zeigt woandershin | Buchtext hochladen, `setup.sh` prüft das |
 | W&B bricht ab, weil kein API-Key da ist | kein Login auf dem Cluster | `uv run wandb login --verify` oder `export WANDB_MODE=disabled` |
 | `The NVIDIA driver on your system is too old` | Treiber kann kein CUDA 13 | Job 1 zeigt den Treiber, Timo entscheidet über einen anderen CUDA-Index (README, Abschnitt „Versionen“) |
 | `Disk quota exceeded` | Home-Verzeichnis voll | `uv cache clean`, alte Checkpoints löschen |
@@ -267,7 +265,7 @@ Der bwUniCluster ist vom 23.11. bis 04.12.2026 abgeschaltet. Woche 6 läuft desh
 - **Unsere Skripte** stehen auf `gpu1`. Beim Abschicken überschreibt `-p` die Partition, und `--gres=gpu:4` holt alle 4 GPUs. `torchrun` startet dann einen Prozess pro GPU:
 
   ```bash
-  sbatch -p gpu_h100 --gres=gpu:4 slurm/train.sbatch --config configs/smoke.toml
+  sbatch -p gpu_h100 --gres=gpu:4 slurm/train.sbatch --config configs/Custom-parquet.toml
   ```
 
   Die Gesamt-Batchgröße muss durch die Zahl der GPUs teilbar sein. Ausprobiert wird das erst, wenn der Cluster wieder läuft.

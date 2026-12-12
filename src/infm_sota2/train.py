@@ -65,7 +65,7 @@ def run(
     user: str,
     job_id: str | None,
     repo_dir: Path,
-    data: TextSplits | InstructSplits | None = None,
+    init_checkpoint: Path | None = None,
 ) -> dict[str, object]:
     """Ein Lauf von den Daten bis zur JSON-Datei, gibt den Datensatz zurück.
 
@@ -78,20 +78,17 @@ def run(
     """
     if config.train.precision == "fp16-mixed" and env.device.type != "cuda":
         raise ValueError("fp16-mixed needs CUDA (GradScaler)")
-    if data is None:
-        # Ohne data bleibt der bisherige Buchpfad unverändert.
-        book = env.data_dir / config.data.file
-        if not book.is_file():
-            raise FileNotFoundError(
-                f"{book} not found. `bash slurm/setup.sh` writes the mini book and "
-                "lists what is missing; set SOTA2_DATA_DIR if the data lives in "
-                "another folder."
-            )
-        data_fields = asdict(config.data)
-        seq_len = data_fields.pop("seq_len")
-        data = TextSplits.from_book(env.data_dir, seq_len=seq_len, **data_fields)
-
     label = f"{config.name}-gpus{env.world_size}"
+    checkpoint_name = f"{label}.pth" if config.save_checkpoint else None
+    if init_checkpoint is not None and checkpoint_name is not None:
+        output_checkpoint = env.checkpoint_dir / checkpoint_name
+        if output_checkpoint.exists() and output_checkpoint.samefile(init_checkpoint):
+            raise ValueError(
+                f"The output checkpoint would overwrite {init_checkpoint}. "
+                "Change the run name in the config or set save_checkpoint = false."
+            )
+    data = TextSplits.from_parquet(env.data_dir, **asdict(config.data))
+
     main_process = env.rank == 0
     context_length = config.model["context_length"]
     assert isinstance(context_length, int)  # load_config hat den Typ geprüft
@@ -124,24 +121,11 @@ def run(
             del pretrained
             record["pretrained"] = _report_entry(report, PRETRAINED)
 
-        model_cls = MODEL_CLASSES[config.model_class]
-        if config.start_from_pretrained:
-            # Warmstart: GPT-2-Gewichte laden statt zufällig initialisieren.
-            if context_length != GPT2_SMALL_CONFIG["context_length"]:
-                raise ValueError(
-                    "start_from_pretrained needs model.context_length "
-                    f"{GPT2_SMALL_CONFIG['context_length']}, got {context_length}"
-                )
-            # Seed wie build_model, damit Dropout reproduzierbar bleibt.
-            torch.manual_seed(config.seed)
-            weights = download_weights(
-                GPT2_SMALL_WEIGHTS_URL,
-                GPT2_SMALL_WEIGHTS_SHA256,
-                env.data_dir / PRETRAINED_FILE,
-            )
-            model = load_pretrained(model_cls, config.model, weights, env.device)
-        else:
-            model = build_model(model_cls, config.model, config.seed, env.device)
+        model = build_model(
+            MODEL_CLASSES[config.model_class], config.model, config.seed, env.device
+        )
+        if init_checkpoint is not None:
+            load_checkpoint(init_checkpoint, model)
         if env.device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(env.device)
         start = time.perf_counter()
@@ -153,7 +137,7 @@ def run(
             config.seed,
             name=f"{label}-{user}",
             group=config.group,
-            checkpoint_name=f"{label}.pth" if config.save_checkpoint else None,
+            checkpoint_name=checkpoint_name,
             wandb_config=asdict(config) | {"user": user, "job_id": job_id},
         )
         if not main_process:
@@ -379,6 +363,9 @@ def main(argv: list[str] | None = None) -> None:
         prog="python -m infm_sota2 train",
         description="Ein Trainingslauf nach einer TOML-Datei aus configs/",
     )
+    parser.add_argument(
+        "--resume", type=Path, help="Start a new training run from .pth weights."
+    )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument(
         "--grid-index",
@@ -392,6 +379,13 @@ def main(argv: list[str] | None = None) -> None:
     env = Environment.detect(smoke_test=False)
     init_distributed(env)
     try:
-        run(config, env, getpass.getuser(), os.environ.get("SLURM_JOB_ID"), REPO_DIR)
+        run(
+            config,
+            env,
+            getpass.getuser(),
+            os.environ.get("SLURM_JOB_ID"),
+            REPO_DIR,
+            init_checkpoint=args.resume,
+        )
     finally:
         destroy_distributed(env)
