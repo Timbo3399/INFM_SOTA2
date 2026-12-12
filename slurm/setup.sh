@@ -38,21 +38,14 @@ echo "== 3/5 tiktoken-Cache und Ordner logs/"
 uv run python -c "import tiktoken; tiktoken.get_encoding('gpt2')"
 mkdir -p logs
 
-echo "== 4/5 Mini-Buch für den Smoke-Lauf"
+echo "== 4/5 Parquet-Dateien für den Smoke-Lauf"
 DATA_DIR=${SOTA2_DATA_DIR:-data}
-uv run python -m infm_sota2 mini-book "$DATA_DIR"
+uv run python -m infm_sota2 mini-parquet "$DATA_DIR"
 DATA_DIR=$(cd "$DATA_DIR" && pwd)  # absolut, für die Befehle unten
 
 echo "== 5/5 Prüfen"
 missing=()
-if [[ -f "$DATA_DIR/The-lord-of-the-rings.txt" ]]; then
-  echo "ok     Buchtext in $DATA_DIR"
-else
-  missing+=("Buchtext")
-  echo "fehlt  Buchtext für die Läufe Nr. 2 bis 8. Auf dem eigenen Rechner in PowerShell,"
-  echo "       im Ordner mit der Datei (\"dachs\" ist der Eintrag aus docs/dachs.md):"
-  echo "         scp The-lord-of-the-rings.txt dachs:$DATA_DIR/"
-fi
+echo "       Eigene Parquet-Dateien in $DATA_DIR ablegen und in der Laufkonfiguration angeben."
 
 if [[ -f "$DATA_DIR/gpt2-small-124M.pth" ]]; then
   echo "ok     GPT-2-Gewichte von OpenAI in $DATA_DIR"
@@ -86,10 +79,10 @@ esac
 
 echo
 if ((${#missing[@]} == 0)); then
-  echo "Einrichtung fertig: bereit für alle Läufe."
+  echo "Einrichtung fertig: bereit für den Smoke-Lauf."
 else
   printf -v missing_list '%s, ' "${missing[@]}"
-  echo "Einrichtung fertig: bereit für den Smoke-Lauf. Für die Läufe mit dem Buch fehlt noch: ${missing_list%, }."
+  echo "Einrichtung fertig: bereit für den Smoke-Lauf. Für den GPT-2-Vergleich fehlt noch: ${missing_list%, }."
 fi
 if ((!wandb_ready)); then
   echo "Vor dem ersten Job W&B anmelden oder WANDB_MODE setzen, siehe oben."

@@ -14,10 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import tiktoken
 import torch
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
-import pyarrow.parquet as pq
 
 # Kapitelname in Großbuchstaben plus Seitenzahl, wie OCR sie liest (I statt 1 usw.)
 _ODD_PAGE_HEADER = re.compile(r"([A-Z][A-Z ,'\-]+) [0-9IOQSlZ]{1,5}")
@@ -257,45 +258,50 @@ class TextSplits:
     @classmethod
     def from_parquet(
         cls,
-        train_paths: list[Path],
-        val_paths: list[Path],
-        test_paths: list[Path],
+        data_dir: Path,
+        train_files: str,
+        val_files: str,
+        test_files: str | None,
         seq_len: int,
-        text_column: str = "text",) -> "TextSplits":
+        max_chars: dict[str, int] | None = None,
+    ) -> "TextSplits":
+        """Liest Parquet-Splits, bei Bedarf mit den letzten 20 % von val als Test."""
+        train_rows = _read_parquet_rows(data_dir, train_files, "train")
+        val_rows = _read_parquet_rows(data_dir, val_files, "val")
+        if test_files is None:
+            # Aufrunden, damit auch bei kleinen Splits ein Test-Anteil entsteht.
+            test_count = (len(val_rows) + 4) // 5
+            cut = len(val_rows) - test_count
+            test_rows = val_rows[cut:]
+            del val_rows[cut:]
+        else:
+            test_rows = _read_parquet_rows(data_dir, test_files, "test")
 
-        def read_split(paths: list[Path], split: str) -> str:
-            if not paths:
-                raise ValueError(f"No Parquet files supplied for {split}")
-
-            rows: list[str] = []
-            for path in paths:
-                schema = pq.read_schema(path)
-                if text_column not in schema.names:
-                    raise ValueError(
-                        f"{path} has no column named {text_column!r}. "
-                        f"Available columns: {', '.join(schema.names)}")
-
-                table = pq.read_table(path, columns=[text_column])
-                for row_number, value in enumerate(table[text_column].to_pylist(), start=1):
-                    if not isinstance(value, str):
-                        raise ValueError(
-                            f"{path}: row {row_number} in {text_column!r} "
-                            "must contain a string")
-                    rows.append(value)
-
-            return "\n".join(rows)
-
-        train = read_split(train_paths, "train")
-        val = read_split(val_paths, "validation")
-        test = read_split(test_paths, "test")
-
-        datasets: dict[Split, BPEDataset] = {
-            "train": BPEDataset(train, seq_len=seq_len, stride=seq_len),
-            "val": BPEDataset(val, seq_len=seq_len, stride=seq_len),
-            "test": BPEDataset(test, seq_len=seq_len, stride=seq_len),
+        texts: dict[Split, str] = {
+            "train": "\n".join(train_rows),
+            "val": "\n".join(val_rows),
+            "test": "\n".join(test_rows),
         }
-        return cls(train=train, val=val, test=test, datasets=datasets)
-        
+        del train_rows, val_rows, test_rows
+        datasets: dict[Split, BPEDataset] = {}
+        for split, text in texts.items():
+            if max_chars is not None:
+                text = texts[split] = text[: max_chars[split]]
+            try:
+                datasets[split] = BPEDataset(text, seq_len=seq_len, stride=seq_len)
+            except ValueError as error:
+                hint = (
+                    " Provide explicit data.test_files or use more validation rows."
+                    if test_files is None and split in ("val", "test")
+                    else ""
+                )
+                raise ValueError(f"Parquet split {split}: {error}.{hint}") from error
+        return cls(
+            train=texts["train"],
+            val=texts["val"],
+            test=texts["test"],
+            datasets=datasets,
+        )
 
     @property
     def tokenizer(self) -> tiktoken.Encoding:
@@ -330,7 +336,50 @@ class TextSplits:
 
     def loader(self, split: Literal["val", "test"], batch_size: int) -> DataLoader:
         return DataLoader(self.datasets[split], batch_size=batch_size)
-    
+
+
+def _read_parquet_rows(data_dir: Path, pattern: str, split: Split) -> list[str]:
+    if not pattern or Path(pattern).is_absolute():
+        raise ValueError(f"Parquet split {split}: expected a relative file pattern")
+    paths = sorted(
+        path
+        for path in data_dir.glob(pattern)
+        if path.suffix.lower() == ".parquet" and path.is_file()
+    )
+    if not paths:
+        raise FileNotFoundError(
+            f"Parquet split {split}: no files match {data_dir / pattern}. "
+            "Check SOTA2_DATA_DIR or generate smoke data with slurm/setup.sh."
+        )
+
+    rows: list[str] = []
+    for path in paths:
+        with pq.ParquetFile(path) as source:
+            if "text" not in source.schema_arrow.names:
+                raise ValueError(f"{path} has no 'text' column")
+            row_number = 0
+            for batch in source.iter_batches(columns=["text"]):
+                for value in batch.column(0).to_pylist():
+                    row_number += 1
+                    if not isinstance(value, str):
+                        raise ValueError(f"{path}: expected text at row {row_number}")
+                    rows.append(value)
+    return rows
+
+
+SMOKE_SHARDS = ("smoke-train.parquet", "smoke-validation.parquet", "smoke-test.parquet")
+
+
+def write_smoke_parquet(directory: Path) -> None:
+    """Schreibt drei kleine, getrennte Parquet-Splits f?r den Smoke-Lauf."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, numbers in zip(
+        SMOKE_SHARDS, (range(160), range(160, 180), range(180, 200)), strict=True
+    ):
+        rows = [
+            f"Sentence number {i} tells a short story about tests." for i in numbers
+        ]
+        pq.write_table(pa.table({"text": rows}), directory / name)
 
 
 # Marker und Titel, wie TextSplits.from_book sie aus der Konfiguration bekommt
@@ -356,11 +405,10 @@ def write_mini_book(directory: Path) -> str:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        prog="python -m infm_sota2 mini-book",
-        description="Mini-Buch in einen Ordner schreiben",
+        prog="python -m infm_sota2 mini-parquet",
+        description="Kleine Parquet-Splits f?r den Smoke-Lauf schreiben",
     )
     parser.add_argument("directory", type=Path)
     args = parser.parse_args(argv)
-    args.directory.mkdir(parents=True, exist_ok=True)
-    name = write_mini_book(args.directory)
-    print(f"Mini-Buch: {args.directory / name}")
+    write_smoke_parquet(args.directory)
+    print(f"Parquet-Splits: {args.directory}")

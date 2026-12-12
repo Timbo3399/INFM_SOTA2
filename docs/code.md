@@ -26,7 +26,7 @@ In der Reihenfolge, in der ein Lauf sie braucht:
 
 1. `config.load_config` liest die TOML-Datei. Fehlt ein Schlüssel oder ist einer unbekannt, bricht der Lauf mit dem Namen des Schlüssels ab.
 2. `env.Environment.detect` liest Rang und Zahl der Prozesse aus den Variablen von `torchrun`. Ab zwei Prozessen startet `env.init_distributed` die Prozessgruppe.
-3. `data.TextSplits.from_book` bereinigt den Buchtext aus dem Datenordner und teilt ihn.
+3. `data.TextSplits.from_parquet` l?dt die konfigurierten Parquet-Splits aus dem Datenordner.
 4. `model.build_model` baut das Modell mit festem Seed. Ist `evaluate_pretrained` gesetzt, misst `report.ModelReport` vorher GPT-2 mit den OpenAI-Gewichten.
 5. `train.fit` trainiert mit `loop.train`. Ist `save_checkpoint` gesetzt, lädt es danach den Stand mit dem besten Validierungs-Loss zurück.
 6. `report.ModelReport` misst den Test-Loss und erzeugt die Texte.
@@ -41,9 +41,9 @@ Unter `torchrun` trainieren alle Prozesse mit. Nur Rang 0 loggt nach W&B, schrei
 | `python -m infm_sota2 check [--no-internet]` | Job 1, Teil 1: Umgebung prüfen |
 | `python -m infm_sota2 benchmark [--smoke]` | Job 1, Teil 2: Benchmark, Lauf Nr. 1 |
 | `python -m infm_sota2 train --config <datei> [--grid-index N]` | ein Trainingslauf, `--grid-index` wählt in der Suche eine Kombination |
-| `python -m infm_sota2 mini-book <ordner>` | schreibt das Mini-Buch für den Smoke-Lauf |
+| `python -m infm_sota2 mini-parquet <ordner>` | schreibt drei kleine Parquet-Splits für den Smoke-Lauf |
 
-Lokal stellt man `uv run` davor. Auf dem Cluster laufen die Befehle über die Jobskripte, etwa `sbatch slurm/train.sbatch --config configs/smoke.toml`. Welche Jobs es gibt, steht in [dachs.md](dachs.md), welche Läufe es gibt und warum, in [cluster-training.md](cluster-training.md).
+Lokal stellt man `uv run` davor. Auf dem Cluster laufen die Befehle über die Jobskripte, etwa `sbatch slurm/train.sbatch --config configs/Custom-parquet.toml`. Welche Jobs es gibt, steht in [dachs.md](dachs.md), welche Läufe es gibt und warum, in [cluster-training.md](cluster-training.md).
 
 ## Etwas ändern
 

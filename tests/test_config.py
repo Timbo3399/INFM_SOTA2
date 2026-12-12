@@ -5,10 +5,9 @@ from pathlib import Path
 from unittest import TestCase
 
 from infm_sota2.config import load_config, with_grid
-from infm_sota2.model import GPT2_LARGE_CONFIG, GPT2_MEDIUM_CONFIG
 
 CONFIGS = Path(__file__).resolve().parent.parent / "configs"
-SMOKE_CPU = (CONFIGS / "smoke-cpu.toml").read_text(encoding="utf-8")
+SMOKE_CPU = (CONFIGS / "Custom-parquet.toml").read_text(encoding="utf-8")
 SEARCH = """
 [search]
 learning_rates = [1e-4, 3e-4, 1e-3, 3e-3]
@@ -30,14 +29,14 @@ class ConfigTestCase(TestCase):
         return load_config(path)
 
     def changed(self, old: str, new: str) -> str:
-        """smoke-cpu.toml mit genau einer Änderung."""
+        """Custom-parquet.toml mit genau einer Änderung."""
         self.assertEqual(SMOKE_CPU.count(old), 1, old)
         return SMOKE_CPU.replace(old, new)
 
 
 class LoadConfigTest(ConfigTestCase):
     def test_loads_smoke_cpu_config(self):
-        config = load_config(CONFIGS / "smoke-cpu.toml")
+        config = load_config(CONFIGS / "Custom-parquet.toml")
 
         self.assertEqual(config.name, "smoke-cpu")
         self.assertEqual(config.train.compile_backend, "eager")
@@ -46,21 +45,18 @@ class LoadConfigTest(ConfigTestCase):
         self.assertIsNone(config.search)
         self.assertIsNone(config.data.max_chars)
 
-    def test_every_config_file_loads(self):
-        paths = sorted(CONFIGS.glob("*.toml"))
-        self.assertGreaterEqual(len(paths), 3)
-        for path in paths:
+    def test_every_custom_config_loads(self):
+        for path in sorted(CONFIGS.glob("Custom-*.toml")):
             with self.subTest(config=path.name):
                 load_config(path)
 
-    def test_model_configs_match_constants(self):
-        for file, expected in {
-            "lotr-medium.toml": GPT2_MEDIUM_CONFIG,
-            "lotr-large.toml": GPT2_LARGE_CONFIG,
-        }.items():
-            with self.subTest(config=file):
-                model = load_config(CONFIGS / file).model
-                self.assertEqual(model, {**expected, "context_length": 256})
+    def test_book_config_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "data.*file"):
+            load_config(CONFIGS / "smoke-cpu.toml")
+
+    def test_test_files_is_optional(self):
+        config = self.load(self.changed('test_files = "smoke-test.parquet"\n', ""))
+        self.assertIsNone(config.data.test_files)
 
     def test_missing_key_is_named(self):
         with self.assertRaisesRegex(ValueError, "epochs"):

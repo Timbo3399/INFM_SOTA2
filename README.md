@@ -45,8 +45,8 @@ Unter Linux lädt `uv sync` torch mit CUDA 13.0, das sind mehrere GB. Windows un
 Alle Befehle laufen über einen Einstieg, `uv run python -m infm_sota2 -h` zeigt sie. Ein Smoke-Lauf auf dem eigenen Rechner dauert Sekunden:
 
 ```bash
-uv run python -m infm_sota2 mini-book data
-uv run python -m infm_sota2 train --config configs/smoke-cpu.toml
+uv run python -m infm_sota2 mini-parquet data
+uv run python -m infm_sota2 train --config configs/Custom-parquet.toml
 ```
 
 Das Ergebnis landet unter `results/week06/<benutzer>/week6-smoke/` und endet auf `-local.json`. Solche Dateien gehören nicht ins Repo. Eine vorhandene Ergebnisdatei wird nie überschrieben, vor einem zweiten Smoke-Lauf also die alte `-local.json` löschen. Sonst bricht er am Ende mit `FileExistsError` ab.

@@ -13,7 +13,7 @@ COMMANDS: dict[str, Callable[[list[str] | None], None]] = {
     "check": check.main,  # Job 1: Umgebung prüfen
     "benchmark": benchmark.main,  # Job 1: Lauf Nr. 1
     "train": train.main,  # ein Lauf nach einer TOML-Datei
-    "mini-book": data.main,  # Mini-Buch für den Smoke-Lauf
+    "mini-parquet": data.main,  # Parquet-Dateien für den Smoke-Lauf
 }
 USAGE = f"Aufruf: python -m infm_sota2 {{{','.join(COMMANDS)}}} [optionen]"
 

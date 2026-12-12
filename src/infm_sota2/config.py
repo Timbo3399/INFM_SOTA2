@@ -17,12 +17,9 @@ from infm_sota2.model import GPT2_SMALL_CONFIG, MODEL_CLASSES
 
 @dataclass(frozen=True)
 class DataSettings:
-    file: str
-    start_line: str
-    end_line: str
-    book_title: str
-    train_ratio: float
-    val_ratio: float
+    train_files: str
+    val_files: str
+    test_files: str | None
     seq_len: int
     max_chars: dict[str, int] | None  # optionale Tabelle [data.max_chars]
 
@@ -87,12 +84,9 @@ _TOP = {
     "search": dict,
 }
 _DATA = {
-    "file": str,
-    "start_line": str,
-    "end_line": str,
-    "book_title": str,
-    "train_ratio": float,
-    "val_ratio": float,
+    "train_files": str,
+    "val_files": str,
+    "test_files": str,
     "seq_len": int,
     "max_chars": dict,
 }
@@ -123,7 +117,8 @@ def load_config(path: Path) -> RunConfig:
     with path.open("rb") as file:
         raw = tomllib.load(file)
     top = _table(raw, "", _TOP, optional={"search"})
-    data = _table(top["data"], "data.", _DATA, optional={"max_chars"})
+    data = _table(top["data"], "data.", _DATA, optional={"max_chars", "test_files"})
+    test_files = data.pop("test_files", None)
     max_chars = data.pop("max_chars", None)
     if max_chars is not None:
         max_chars = _table(max_chars, "data.max_chars.", _MAX_CHARS)
@@ -157,7 +152,7 @@ def load_config(path: Path) -> RunConfig:
         evaluate_pretrained=top["evaluate_pretrained"],
         save_checkpoint=top["save_checkpoint"],
         report=top["report"],
-        data=DataSettings(**data, max_chars=max_chars),
+        data=DataSettings(**data, test_files=test_files, max_chars=max_chars),
         model=model,
         train=TrainSettings(**train),
         generation=GenerationSettings(**generation),
