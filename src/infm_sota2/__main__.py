@@ -14,6 +14,7 @@ COMMANDS: dict[str, Callable[[list[str] | None], None]] = {
     "benchmark": benchmark.main,  # Job 1: Lauf Nr. 1
     "train": train.main,  # ein Lauf nach einer TOML-Datei
     "mini-parquet": data.main,  # Parquet-Dateien für den Smoke-Lauf
+    "fetch-data": data.fetch_main,  # Hugging-Face-Datensatz vorab laden
 }
 USAGE = f"Aufruf: python -m infm_sota2 {{{','.join(COMMANDS)}}} [optionen]"
 

@@ -22,10 +22,10 @@ from pathlib import Path
 from typing import Any, cast
 
 import torch
-import wandb
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 
+import wandb
 from infm_sota2.benchmark import flops_per_token, peak_tflops
 from infm_sota2.check import collect_info
 from infm_sota2.config import RunConfig, TrainSettings, load_config, with_grid
@@ -102,6 +102,7 @@ def run(
             test_files=config.data.test_files,
             seq_len=config.data.seq_len,
             max_chars=config.data.max_chars,
+            dataset=config.data.dataset,
         )
 
     main_process = env.rank == 0

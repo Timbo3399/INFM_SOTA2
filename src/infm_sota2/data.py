@@ -8,6 +8,7 @@ Buchtext nicht haben. ``python -m infm_sota2 mini-book <ordner>`` schreibt es.
 """
 
 import argparse
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -264,8 +265,16 @@ class TextSplits:
         test_files: str | None,
         seq_len: int,
         max_chars: dict[str, int] | None = None,
+        dataset: str | None = None,
     ) -> "TextSplits":
-        """Liest Parquet-Splits, bei Bedarf mit den letzten 20 % von val als Test."""
+        """Liest Parquet-Splits, bei Bedarf mit den letzten 20 % von val als Test.
+
+        Mit ``dataset`` (Hugging-Face-ID) liegen die Dateien unter
+        ``data_dir / dataset``. Fehlende lädt ``fetch_dataset`` einmalig nach.
+        """
+        if dataset is not None:
+            patterns = (train_files, val_files, test_files)
+            data_dir = fetch_dataset(data_dir, dataset, patterns)
         train_rows = _read_parquet_rows(data_dir, train_files, "train")
         val_rows = _read_parquet_rows(data_dir, val_files, "val")
         if test_files is None:
@@ -336,6 +345,24 @@ class TextSplits:
 
     def loader(self, split: Literal["val", "test"], batch_size: int) -> DataLoader:
         return DataLoader(self.datasets[split], batch_size=batch_size)
+
+
+def fetch_dataset(
+    data_dir: Path, dataset: str, patterns: tuple[str | None, ...]
+) -> Path:
+    """Lädt die Dateien zu ``patterns`` aus dem Hugging-Face-Datensatz ``dataset``
+    nach ``data_dir / dataset``, aber nur Muster ohne lokale Treffer. Danach
+    reicht der lokale Ordner, auch ohne Internet. Gibt den Ordner zurück."""
+    target = data_dir / dataset
+    missing = [p for p in patterns if p and not any(target.glob(p))]
+    if missing:
+        from huggingface_hub import snapshot_download
+
+        print(f"Lade {missing} aus {dataset} nach {target}", flush=True)
+        snapshot_download(
+            dataset, repo_type="dataset", local_dir=target, allow_patterns=missing
+        )
+    return target
 
 
 def _read_parquet_rows(data_dir: Path, pattern: str, split: Split) -> list[str]:
@@ -412,3 +439,18 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     write_smoke_parquet(args.directory)
     print(f"Parquet-Splits: {args.directory}")
+
+
+def fetch_main(argv: list[str] | None = None) -> None:
+    """Lädt den Hugging-Face-Datensatz einer Konfiguration vorab, etwa auf dem
+    Login-Knoten, wenn die Rechenknoten kein Internet haben."""
+    from infm_sota2.config import load_config
+
+    parser = argparse.ArgumentParser(prog="python -m infm_sota2 fetch-data")
+    parser.add_argument("--config", type=Path, required=True)
+    data = load_config(parser.parse_args(argv).config).data
+    if data.dataset is None:
+        parser.error("data.dataset ist in der Konfiguration nicht gesetzt")
+    patterns = (data.train_files, data.val_files, data.test_files)
+    data_dir = Path(os.environ.get("SOTA2_DATA_DIR") or "data")  # wie env.py
+    print(fetch_dataset(data_dir, data.dataset, patterns))
