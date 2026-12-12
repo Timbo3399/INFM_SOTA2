@@ -121,6 +121,17 @@ class GenerateTest(TestCase):
 
         self.assertTrue(torch.equal(greedy, sampled))
 
+    def test_tiny_top_p_equals_greedy(self):
+        greedy = self.run_generate()
+        sampled = self.run_generate(temperature=1.0, top_p=1e-9, generator=seeded(7))
+
+        self.assertTrue(torch.equal(greedy, sampled))
+
+    def test_rejects_top_p_outside_range(self):
+        for top_p in (0.0, 1.5):
+            with self.subTest(top_p=top_p), self.assertRaisesRegex(ValueError, "top_p"):
+                self.run_generate(top_p=top_p)
+
     def test_same_seed_gives_same_sample(self):
         first = self.run_generate(temperature=1.0, top_k=5, generator=seeded(7))
         second = self.run_generate(temperature=1.0, top_k=5, generator=seeded(7))
