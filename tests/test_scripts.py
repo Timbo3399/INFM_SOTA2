@@ -16,6 +16,8 @@ import tomllib
 import unittest
 from pathlib import Path
 
+from tests.helpers import slow
+
 ROOT = Path(__file__).resolve().parent.parent
 SLURM = ROOT / "slurm"
 CONFIGS = ROOT / "configs"
@@ -218,6 +220,7 @@ class SetupTest(unittest.TestCase):
         script = str(self.clone / "slurm" / "setup.sh")
         return run_bash([script], {**self.env, **extra}, self.base)
 
+    @slow
     def test_setup_without_weights_is_ready_for_smoke_run(self):
         result = self.run_setup()
 
@@ -232,6 +235,7 @@ class SetupTest(unittest.TestCase):
         self.assertIn("export WANDB_MODE=disabled", result.stdout)
         self.assertIn("bereit für den Smoke-Lauf", result.stdout)
 
+    @slow
     def test_setup_with_weights_and_wandb_is_ready_for_smoke_run(self):
         data = self.clone / "data"
         data.mkdir()
@@ -247,6 +251,7 @@ class SetupTest(unittest.TestCase):
         self.assertIn("ok     W&B angemeldet", result.stdout)
         self.assertIn("bereit für den Smoke-Lauf", result.stdout)
 
+    @slow
     def test_setup_uses_sota2_data_dir(self):
         shared = self.base / "shared-data"
 

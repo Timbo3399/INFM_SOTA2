@@ -21,7 +21,7 @@ from torch.multiprocessing.spawn import spawn
 from infm_sota2.config import TrainSettings, load_config
 from infm_sota2.data import TextSplits, write_smoke_parquet
 from infm_sota2.train import fit, run
-from tests.helpers import MINI_BOOK, local_env, tiny_model, write_mini_book
+from tests.helpers import MINI_BOOK, local_env, slow, tiny_model, write_mini_book
 
 ROOT = Path(__file__).resolve().parent.parent
 WORLD_SIZE = 2
@@ -97,6 +97,7 @@ def smoke_run(base: Path, data_dir: Path, rank: int, world_size: int) -> None:
     (base / "returned.json").write_text(json.dumps(record), encoding="utf-8")
 
 
+@slow
 @unittest.skipUnless(dist.is_available() and dist.is_gloo_available(), "braucht Gloo")
 class DistributedDataParallelTest(unittest.TestCase):
     @classmethod

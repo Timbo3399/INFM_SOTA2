@@ -1,6 +1,8 @@
 """Gemeinsame Test-Bausteine: ein winziges GPTModel, das auf der CPU schnell ist,
 das selbst geschriebene Mini-Buch aus dem Paket und eine lokale Umgebung."""
 
+import os
+import unittest
 from pathlib import Path
 
 import torch
@@ -15,9 +17,16 @@ __all__ = [
     "TINY_CONFIG",
     "local_env",
     "pattern_loader",
+    "slow",
     "tiny_model",
     "write_mini_book",
 ]
+
+# Lange End-to-End-Tests (ganze Läufe, Unterprozesse) laufen nur mit
+# SOTA2_SLOW_TESTS=1, etwa in der CI. Lokal und im Pre-Commit-Hook bleiben sie aus.
+slow = unittest.skipUnless(
+    os.environ.get("SOTA2_SLOW_TESTS") == "1", "langsam, mit SOTA2_SLOW_TESTS=1"
+)
 
 TINY_CONFIG = {
     "vocab_size": 20,

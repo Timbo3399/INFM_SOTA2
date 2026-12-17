@@ -33,6 +33,8 @@ jobs:
 
   tests:
     runs-on: ubuntu-latest
+    env:
+      SOTA2_SLOW_TESTS: "1"  # auch die langen End-to-End-Tests, siehe tests/helpers.py
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4

@@ -22,7 +22,14 @@ from infm_sota2.model import (
     GPTModelV2,
 )
 from infm_sota2.train import fit, run
-from tests.helpers import MINI_BOOK, TINY_CONFIG, local_env, tiny_model, write_mini_book
+from tests.helpers import (
+    MINI_BOOK,
+    TINY_CONFIG,
+    local_env,
+    slow,
+    tiny_model,
+    write_mini_book,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 SMOKE_CPU = load_config(ROOT / "configs" / "Custom-parquet.toml")
@@ -58,6 +65,7 @@ class TrainRunTest(TestCase):
             json.loads(p.read_text(encoding="utf-8")) for p in folder.glob("*.json")
         ]
 
+    @slow
     def test_smoke_run_without_wandb_writes_result(self):
         self.env.data_dir.mkdir()
         write_smoke_parquet(self.env.data_dir)
@@ -75,6 +83,7 @@ class TrainRunTest(TestCase):
         self.assertEqual(record["label"], "smoke-cpu-gpus1")
         self.assertRegex(record["environment"]["git_commit"], r"^[0-9a-f]{40}$")
 
+    @slow
     def test_record_keeps_its_keys(self):
         # Das Notebook von Woche 6 liest diese Schlüssel aus jeder Datei
         self.env.data_dir.mkdir()
@@ -141,6 +150,7 @@ class TrainRunTest(TestCase):
         self.assertIsNone(files[0]["test_loss"])
         self.assertIsNone(files[0]["result"])
 
+    @slow
     def test_pretrained_model_is_measured_too(self):
         # Statt der OpenAI-Gewichte ein winziges Modell mit 1024 Tokens Kontext
         self.env.data_dir.mkdir()
@@ -164,6 +174,7 @@ class TrainRunTest(TestCase):
         )
         self.assertIsNone(record["error"])
 
+    @slow
     def test_start_from_pretrained_loads_gpt2_weights(self):
         # Statt der echten Gewichte ein winziges Modell mit GPT-2-Kontext.
         self.env.data_dir.mkdir()
@@ -201,6 +212,7 @@ class TrainRunTest(TestCase):
         with self.assertRaisesRegex(ValueError, "context_length"):
             self.run_quietly(config)
 
+    @slow
     def test_smoke_run_with_bf16_and_compile(self):
         self.env.data_dir.mkdir()
         write_smoke_parquet(self.env.data_dir)
@@ -230,6 +242,7 @@ class TrainRunTest(TestCase):
         self.assertIn("out of memory", files[0]["error"])
         self.assertIsNone(files[0]["result"])
 
+    @slow
     def test_grid_run_uses_search_settings(self):
         self.env.data_dir.mkdir()
         write_smoke_parquet(self.env.data_dir)
@@ -387,6 +400,7 @@ class FitOptionsTest(FitCase):
         with self.assertRaisesRegex(ValueError, "CUDA"):
             self.fit(tiny_model(seed=1, vocab_size=50257), None, settings=settings)
 
+    @slow
     def test_compile_and_bf16_on_cpu(self):
         settings = replace(SETTINGS, precision="bf16-mixed", compile_backend="eager")
 

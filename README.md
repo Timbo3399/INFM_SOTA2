@@ -72,6 +72,8 @@ uv run pyright
 uv run python -m unittest discover -s tests -p 'test*.py'
 ```
 
+Lokal überspringt `unittest` die langen End-to-End-Tests (ganze Trainingsläufe, Unterprozesse), damit der Lauf kurz bleibt. Alle Tests laufen mit `SOTA2_SLOW_TESTS=1` vor dem Befehl, die CI setzt das immer.
+
 Dieselben Checks laufen in der CI bei jedem Pull Request und bei jedem Push auf `main` und `week/**`, der Git-Hook führt sie vor jedem Commit aus. Ruff-Fehler behebt meist `uv run ruff check --fix` und danach `uv run ruff format`. `git commit --no-verify` überspringt den Hook im Notfall, die CI prüft trotzdem.
 
 ## Versionen
