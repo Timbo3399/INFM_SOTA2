@@ -8,6 +8,7 @@ genau so im Trainingstext steht, ein Zeichen für Auswendiglernen.
 
 import math
 import re
+from collections.abc import Iterator
 
 import tiktoken
 import torch
@@ -18,6 +19,54 @@ from infm_sota2.instruct import InstructSplits  # gleiche Schnittstelle wie Text
 from infm_sota2.loop import evaluate
 
 
+def iter_generate(
+    model: nn.Module,
+    idx: Tensor,
+    max_new_tokens: int,
+    context_size: int,
+    temperature: float,
+    top_k: int | None,
+    generator: torch.Generator | None,
+    top_p: float = 1.0,
+) -> Iterator[Tensor]:
+    """Erzeugt Token für Token, beginnend nach ``idx`` (Shape ``(batch, tokens)``).
+
+    ``temperature == 0`` wählt immer das wahrscheinlichste Token. Sonst wird aus
+    ``softmax(logits / temperature)`` gezogen, bei ``top_k`` nur aus den k besten
+    und bei ``top_p < 1`` nur aus der Kernmenge mit zusammen ``top_p``
+    Wahrscheinlichkeit. ``generator`` muss auf demselben Gerät liegen wie ``idx``.
+    """
+    if temperature < 0:
+        raise ValueError(f"temperature must be >= 0, got {temperature}")
+    if top_k is not None and top_k < 1:
+        raise ValueError(f"top_k must be >= 1 or None, got {top_k}")
+    if not 0.0 < top_p <= 1.0:
+        raise ValueError(f"top_p must be in (0, 1], got {top_p}")
+
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.no_grad():
+            for _ in range(max_new_tokens):
+                logits = model(idx[:, -context_size:])[:, -1, :]
+                if top_k is not None:
+                    kth_best = torch.topk(logits, top_k).values[:, -1:]
+                    logits = logits.masked_fill(logits < kth_best, -torch.inf)
+                if top_p < 1.0:
+                    logits = _top_p_filter(logits, top_p)
+                if temperature == 0:
+                    next_id = logits.argmax(dim=-1, keepdim=True)
+                else:
+                    probs = torch.softmax(logits / temperature, dim=-1)
+                    next_id = torch.multinomial(
+                        probs, num_samples=1, generator=generator
+                    )
+                idx = torch.cat([idx, next_id], dim=1)
+                yield next_id
+    finally:
+        model.train(was_training)
+
+
 def generate(
     model: nn.Module,
     idx: Tensor,
@@ -26,34 +75,34 @@ def generate(
     temperature: float,
     top_k: int | None,
     generator: torch.Generator | None,
+    top_p: float = 1.0,
 ) -> Tensor:
-    """Hängt ``max_new_tokens`` Tokens an ``idx`` (Shape ``(batch, tokens)``) an.
+    """Hängt ``max_new_tokens`` Tokens an ``idx`` an, siehe ``iter_generate``."""
+    tokens = list(
+        iter_generate(
+            model,
+            idx,
+            max_new_tokens=max_new_tokens,
+            context_size=context_size,
+            temperature=temperature,
+            top_k=top_k,
+            generator=generator,
+            top_p=top_p,
+        )
+    )
+    if not tokens:
+        return idx
+    return torch.cat([idx, torch.cat(tokens, dim=1)], dim=1)
 
-    ``temperature == 0`` wählt immer das wahrscheinlichste Token. Sonst wird aus
-    ``softmax(logits / temperature)`` gezogen, bei ``top_k`` nur aus den k besten.
-    ``generator`` muss auf demselben Gerät liegen wie ``idx``.
-    """
-    if temperature < 0:
-        raise ValueError(f"temperature must be >= 0, got {temperature}")
-    if top_k is not None and top_k < 1:
-        raise ValueError(f"top_k must be >= 1 or None, got {top_k}")
 
-    was_training = model.training
-    model.eval()
-    with torch.no_grad():
-        for _ in range(max_new_tokens):
-            logits = model(idx[:, -context_size:])[:, -1, :]
-            if top_k is not None:
-                kth_best = torch.topk(logits, top_k).values[:, -1:]
-                logits = logits.masked_fill(logits < kth_best, -torch.inf)
-            if temperature == 0:
-                next_id = logits.argmax(dim=-1, keepdim=True)
-            else:
-                probs = torch.softmax(logits / temperature, dim=-1)
-                next_id = torch.multinomial(probs, num_samples=1, generator=generator)
-            idx = torch.cat([idx, next_id], dim=1)
-    model.train(was_training)
-    return idx
+def _top_p_filter(logits: Tensor, top_p: float) -> Tensor:
+    """Behält die wahrscheinlichsten Tokens bis zusammen ``top_p``, mindestens eins."""
+    sorted_logits, sorted_indices = torch.sort(logits, dim=-1, descending=True)
+    probs = torch.softmax(sorted_logits, dim=-1)
+    # Ein Token fliegt raus, wenn die Wahrscheinlichkeit davor schon top_p erreicht.
+    remove = probs.cumsum(dim=-1) - probs >= top_p
+    remove = remove.scatter(1, sorted_indices, remove)
+    return logits.masked_fill(remove, -torch.inf)
 
 
 def complete(

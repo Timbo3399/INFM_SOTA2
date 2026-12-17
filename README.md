@@ -53,6 +53,16 @@ Das Ergebnis landet unter `results/week06/<benutzer>/week6-smoke/` und endet auf
 
 Die echten Läufe starten auf dem Cluster mit `sbatch`, die Anleitung steht in [docs/dachs.md](docs/dachs.md). Ausgewertet werden sie in `notebooks/workbook_timo_cluster.ipynb`. Instruction-Tuning mit SmolTalk startet dort mit `sbatch slurm/train_instruct.sbatch`; zum Loslegen gibt es die [Kurzanleitung](docs/instruct-quickstart.md).
 
+Ein Checkpoint lässt sich als OpenAI-kompatible Chat-API ausliefern, damit die offizielle `openai`-Bibliothek oder eine Chat-Oberfläche nur die `base_url` ändern muss:
+
+```bash
+uv run python -m infm_sota2 serve \
+  --config configs/smoltalk-small-pretrained.toml \
+  --checkpoint checkpoints/smoltalk-small-pretrained-gpus1.pth
+```
+
+Endpunkte, Streaming und Beispiele stehen in [docs/api.md](docs/api.md).
+
 ## Checks
 
 ```bash

@@ -20,6 +20,8 @@ In der Reihenfolge, in der ein Lauf sie braucht:
 | `results.py` | schreibt und liest die JSON-Dateien und rechnet die Tabellen für Suche und Skalierung |
 | `check.py` | Job 1: prüft Rechner, GPU, Treiber, NCCL und Datenordner |
 | `benchmark.py` | misst Tokens/s, Speicher und MFU, das ist Lauf Nr. 1 |
+| `api.py` | OpenAI-kompatible Chat-API mit Pydantic, inklusive Streaming |
+| `serve.py` | lädt einen Checkpoint und startet die API mit uvicorn |
 
 ## Ein Lauf
 
@@ -44,6 +46,7 @@ Unter `torchrun` trainieren alle Prozesse mit. Nur Rang 0 loggt nach W&B, schrei
 | `python -m infm_sota2 train --config <datei> [--grid-index N]` | ein Trainingslauf, `--grid-index` wählt in der Suche eine Kombination |
 | `python -m infm_sota2 mini-parquet <ordner>` | schreibt drei kleine Parquet-Splits für den Smoke-Lauf |
 | `python -m infm_sota2 fetch-data --config <datei>` | lädt den Hugging-Face-Datensatz aus `data.dataset` einmalig nach `data/<ID>/` |
+| `python -m infm_sota2 serve --config <datei> --checkpoint <datei>` | startet die Chat-API, siehe [api.md](api.md) |
 
 Lokal stellt man `uv run` davor. Auf dem Cluster laufen die Befehle über die Jobskripte, etwa `sbatch slurm/train.sbatch --config configs/smoke-cpu.toml`. Welche Jobs es gibt, steht in [dachs.md](dachs.md), welche Läufe es gibt und warum, in [cluster-training.md](cluster-training.md).
 

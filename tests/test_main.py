@@ -23,7 +23,14 @@ class MainTest(TestCase):
         # Die ersten vier rufen die Skripte in slurm/ auf
         self.assertEqual(
             set(COMMANDS),
-            {"check", "benchmark", "train", "mini-parquet", "fetch-data"},
+            {
+                "check",
+                "benchmark",
+                "train",
+                "mini-parquet",
+                "fetch-data",
+                "serve",
+            },
         )
         for name in COMMANDS:
             with self.subTest(command=name):
