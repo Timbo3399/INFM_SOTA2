@@ -43,6 +43,11 @@ include = [
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
+[tool.ruff.lint.isort]
+# Der lokale, ignorierte Ordner wandb/ (W&B-Logs) lässt ruff sonst wandb für ein
+# eigenes Paket halten. In CI fehlt der Ordner, dann sortiert ruff anders.
+known-third-party = ["wandb"]
+
 [tool.pyright]
 include = ["src", "tests", "scripts"]
 typeCheckingMode = "standard"

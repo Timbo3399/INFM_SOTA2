@@ -14,7 +14,7 @@ from infm_sota2.loop import (
     save_checkpoint,
     train,
 )
-from tests.helpers import TINY_CONFIG, pattern_loader, tiny_model
+from tests.helpers import TINY_CONFIG, pattern_loader, slow, tiny_model
 
 CPU = torch.device("cpu")
 
@@ -201,6 +201,7 @@ class TrainTest(TestCase):
 
         self.assertLess(result.best_val_loss, before - 1.0)
 
+    @slow
     def test_checkpoint_from_compiled_model_loads_into_plain_model(self):
         model = tiny_model(seed=123)
         compiled = torch.compile(model, backend="eager")

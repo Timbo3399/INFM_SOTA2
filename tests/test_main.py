@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import TestCase, mock
 
 from infm_sota2.__main__ import COMMANDS, USAGE, main
+from tests.helpers import slow
 
 
 class MainTest(TestCase):
@@ -51,6 +52,7 @@ class MainTest(TestCase):
 
             self.assertTrue((Path(tmp) / "smoke-train.parquet").is_file())
 
+    @slow
     def test_python_m_runs_the_entry_point(self):
         result = subprocess.run(
             [sys.executable, "-m", "infm_sota2"],
