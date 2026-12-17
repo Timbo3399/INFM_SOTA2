@@ -74,7 +74,7 @@ uv run python -m unittest discover -s tests -p 'test*.py'
 
 Lokal überspringt `unittest` die langen End-to-End-Tests (ganze Trainingsläufe, Unterprozesse), damit der Lauf kurz bleibt. Alle Tests laufen mit `SOTA2_SLOW_TESTS=1` vor dem Befehl, die CI setzt das immer.
 
-Dieselben Checks laufen in der CI bei jedem Pull Request und bei jedem Push auf `main` und `week/**`, der Git-Hook führt sie vor jedem Commit aus. Ruff-Fehler behebt meist `uv run ruff check --fix` und danach `uv run ruff format`. `git commit --no-verify` überspringt den Hook im Notfall, die CI prüft trotzdem.
+Dieselben Checks laufen in der CI einmal pro Pull Request (bei jedem neuen Push darauf) und nach dem Merge auf `main`. Einen Branch ohne Pull Request prüft man unter Actions > CI > „Run workflow“. Der Git-Hook führt sie vor jedem Commit aus. Ruff-Fehler behebt meist `uv run ruff check --fix` und danach `uv run ruff format`. `git commit --no-verify` überspringt den Hook im Notfall, die CI prüft trotzdem.
 
 ## Versionen
 
@@ -113,10 +113,10 @@ wandb fragt nach dem API-Key von [wandb.ai/authorize](https://wandb.ai/authorize
 | Branch | Zweck |
 |---|---|
 | `main` | abgestimmter Stand, geschützt, Änderungen nur per Pull Request mit Review |
-| `week/NN` | Wochen-Branch, zu Wochenbeginn von `main` angelegt |
-| `feature/…`, `fix/…`, `chore/…` | eine Aufgabe, zweigt von `week/NN` ab und geht per Pull Request zurück |
+| `feature/…`, `fix/…`, `chore/…` | eine Aufgabe, zweigt von `main` ab und geht per Pull Request direkt zurück nach `main` |
+| `week/NN` | optional: Wochen-Branch, wenn mehrere Aufgaben erst gemeinsam nach `main` sollen |
 
-Gemergt wird mit „Create a merge commit“, nicht mit Squash. Am Ende der Woche geht `week/NN` per Pull Request nach `main`, und eine andere Person reviewt.
+Jeder Branch darf per Pull Request nach `main`, eine andere Person reviewt. Gemergt wird mit „Create a merge commit“, nicht mit Squash.
 
 Das Notebook hat oben einen „Open in Colab“-Link auf `main`. In Colab öffnet man es über *Datei → Notebook öffnen → GitHub* auf dem eigenen Feature-Branch und speichert mit *Datei → Kopie in GitHub speichern* dorthin zurück. Colab setzt den Link dabei auf den Feature-Branch, er muss vor dem Pull Request wieder auf `blob/main/notebooks/…` zeigen. Kleine Änderungen macht man besser lokal, weil Colab beim Speichern die ganze Datei neu formatiert.
 

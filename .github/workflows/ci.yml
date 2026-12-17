@@ -1,11 +1,19 @@
 name: CI
 
+# Pull Requests prüft das pull_request-Event, Pushes nur auf main (nach dem Merge).
+# Ein Push auf einen Branch mit offenem PR startet so nur einen Lauf.
 on:
   push:
     branches:
       - main
-      - week/**
   pull_request:
+  workflow_dispatch:  # Branch ohne PR von Hand prüfen: Actions > CI > Run workflow
+
+# Neuer Push auf denselben PR bricht dessen älteren, noch laufenden Lauf ab.
+# Auf main läuft jeder Merge zu Ende.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ruff:
