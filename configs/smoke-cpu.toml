@@ -1,6 +1,6 @@
-# Smoke-Lauf auf der CPU: Mini-Buch und das winzige Modell aus dem Smoke-Test von
-# Woche 5, läuft in Sekunden. Prüft die Kette bis zur JSON-Datei, die Zahlen
-# haben keine Aussagekraft.
+# Smoke-Lauf auf der CPU: Parquet-Daten und das winzige Modell aus dem Smoke-Test
+# von Woche 5, läuft in Sekunden. Prüft die Kette bis zur JSON-Datei, die Zahlen
+# haben keine Aussagekraft. Beispieldaten: python -m infm_sota2 mini-parquet data
 #   uv run python -m infm_sota2 train --config configs/smoke-cpu.toml
 
 name = "smoke-cpu"
@@ -12,12 +12,9 @@ save_checkpoint = true
 report = true
 
 [data]
-file = "mini-book.txt"  # schreibt bash slurm/setup.sh
-start_line = "PROLOGUE"
-end_line = "APPENDIX A"
-book_title = "THE BOOK OF TESTS"
-train_ratio = 0.8
-val_ratio = 0.1
+train_files = "smoke-train.parquet"
+val_files = "smoke-validation.parquet"
+test_files = "smoke-test.parquet"
 seq_len = 32
 
 [model]
@@ -41,7 +38,7 @@ compile_backend = "eager"
 fused_adamw = false
 
 [generation]
-prompt = "Sentence number"  # so beginnt jeder Satz im Mini-Buch
+prompt = "Sentence number"  # so beginnt jeder Satz im Smoke-Datensatz
 samples = 3
 max_new_tokens = 40
 temperature = 0.8

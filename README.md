@@ -45,7 +45,7 @@ Unter Linux lädt `uv sync` torch mit CUDA 13.0, das sind mehrere GB. Windows un
 Alle Befehle laufen über einen Einstieg, `uv run python -m infm_sota2 -h` zeigt sie. Ein Smoke-Lauf auf dem eigenen Rechner dauert Sekunden:
 
 ```bash
-uv run python -m infm_sota2 mini-book data
+uv run python -m infm_sota2 mini-parquet data
 uv run python -m infm_sota2 train --config configs/smoke-cpu.toml
 ```
 

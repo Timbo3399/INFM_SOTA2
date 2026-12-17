@@ -1,10 +1,11 @@
-# Lauf Nr. 4: Suche nach Lernrate und Batchgröße, 1 Epoche je Kombination, ohne
-# Checkpoint und ohne Test-Loss. 12 Aufgaben im Job-Array, höchstens 4 gleichzeitig:
+# Suche nach Lernrate und Batchgröße, 1 Epoche je Kombination, ohne Checkpoint
+# und ohne Test-Loss. 12 Aufgaben im Job-Array, höchstens 4 gleichzeitig:
 #   sbatch slurm/search.sbatch
 # Jede Aufgabe ersetzt Lernrate, Batchgröße und Epochen unter [train] durch ihre
 # Kombination aus [search] (--grid-index, zeilenweise über die Lernraten).
+# Die Dateimuster zeigen auf die eigenen Parquet-Splits in data/.
 
-name = "lotr-small-search"
+name = "search"
 group = "week6-search"
 seed = 123
 model_class = "GPTModelV2"
@@ -13,15 +14,11 @@ save_checkpoint = false
 report = false
 
 [data]
-file = "The-lord-of-the-rings.txt"
-start_line = "PROLOGUE"
-end_line = "APPENDIX A"
-book_title = "THE LORD OF THE RINGS"
-train_ratio = 0.8
-val_ratio = 0.1
+train_files = "train-*.parquet"
+val_files = "validation-*.parquet"
 seq_len = 256
 
-[model]  # GPT-2 Small mit 256 Tokens Kontext wie in Woche 4
+[model]  # GPT-2 Small mit 256 Tokens Kontext
 vocab_size = 50257
 context_length = 256
 emb_dim = 768

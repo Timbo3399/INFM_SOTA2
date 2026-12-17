@@ -4,8 +4,10 @@ import sys
 import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest import TestCase
+from unittest import TestCase, mock
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import tiktoken
 import torch
 
@@ -314,21 +316,20 @@ class MiniBookTest(TestCase):
         # PROLOGUE und 200 Sätze
         self.assertEqual(stats.paragraphs, 201)
 
-    def test_cli_creates_directory_and_book(self):
+    def test_cli_creates_directory_and_parquet(self):
         target = self.dir / "neu"
 
         with redirect_stdout(io.StringIO()):
             main([str(target)])
 
-        self.assertTrue((target / "mini-book.txt").is_file())
+        self.assertTrue((target / "smoke-train.parquet").is_file())
 
     def test_helpers_use_package_version(self):
         self.assertIs(tests.helpers.write_mini_book, write_mini_book)
 
     def test_module_call_runs_without_warning(self):
-        # So ruft slurm/setup.sh das Mini-Buch auf. Jede Warnung beim Start bricht
-        # hier mit einem Fehler ab.
-        command = [sys.executable, "-W", "error", "-m", "infm_sota2", "mini-book"]
+        # Warnungen beim Aufruf aus slurm/setup.sh gelten als Fehler.
+        command = [sys.executable, "-W", "error", "-m", "infm_sota2", "mini-parquet"]
 
         result = subprocess.run(
             [*command, str(self.dir / "neu")], capture_output=True, text=True
@@ -336,6 +337,81 @@ class MiniBookTest(TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
+
+
+class ParquetSplitsTest(TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def write_shard(self, name: str, *rows: str) -> None:
+        pq.write_table(pa.table({"text": rows}), self.directory / name)
+
+    def test_orders_shards_and_reserves_final_validation_rows(self):
+        self.write_shard("train-02.parquet", "second training document")
+        self.write_shard("train-01.parquet", "first training document")
+        (self.directory / "train-00.txt").write_text("ignored", encoding="utf-8")
+        rows = [f"validation document {i}" for i in range(6)]
+        self.write_shard("val.parquet", *rows)
+
+        splits = TextSplits.from_parquet(
+            self.directory, "train-*", "val.parquet", None, seq_len=2
+        )
+
+        self.assertEqual(
+            splits.train, "first training document\nsecond training document"
+        )
+        self.assertEqual(splits.val, "\n".join(rows[:4]))
+        self.assertEqual(splits.test, "\n".join(rows[4:]))
+
+    def test_requires_matches_for_explicit_test_pattern(self):
+        self.write_shard("train.parquet", "training document")
+        self.write_shard("val.parquet", "validation document")
+
+        with self.assertRaisesRegex(FileNotFoundError, r"test.*missing"):
+            TextSplits.from_parquet(
+                self.directory, "train.parquet", "val.parquet", "missing-*", seq_len=1
+            )
+
+    def test_short_fallback_has_an_actionable_error(self):
+        self.write_shard("train.parquet", "long enough training document")
+        self.write_shard("val.parquet", "only one validation document")
+
+        with self.assertRaisesRegex(ValueError, r"val.*data.test_files"):
+            TextSplits.from_parquet(
+                self.directory, "train.parquet", "val.parquet", None, seq_len=2
+            )
+
+    def test_downloads_hugging_face_dataset_only_once(self):
+        calls = []
+
+        def fake_download(repo_id, repo_type, local_dir, allow_patterns):
+            calls.append((repo_id, repo_type, allow_patterns))
+            local_dir.mkdir(parents=True, exist_ok=True)
+            pq.write_table(
+                pa.table({"text": [f"document {i}" for i in range(6)]}),
+                local_dir / "train.parquet",
+            )
+
+        def load() -> TextSplits:
+            return TextSplits.from_parquet(
+                self.directory,
+                "train.parquet",
+                "train.parquet",
+                None,
+                seq_len=1,
+                dataset="org/name",
+            )
+
+        with mock.patch("huggingface_hub.snapshot_download", fake_download):
+            load()
+            splits = load()  # zweiter Lauf: Dateien liegen schon lokal
+
+        expected = ("org/name", "dataset", ["train.parquet", "train.parquet"])
+        self.assertEqual(calls, [expected])
+        self.assertTrue((self.directory / "org/name/train.parquet").is_file())
+        self.assertEqual(splits.train.count("document"), 6)
 
 
 class BPEDatasetTest(TestCase):

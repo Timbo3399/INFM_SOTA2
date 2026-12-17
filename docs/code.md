@@ -1,6 +1,6 @@
 # Der Code
 
-Der Code trainiert GPT-2 auf dem Text von *The Lord of the Rings*, auf dem Cluster auch mit mehreren GPUs, und schreibt für jeden Lauf eine JSON-Datei mit allen Einstellungen und Ergebnissen. Er liegt in `src/infm_sota2/`, ein Modul pro Schritt.
+Der Code trainiert GPT-2 auf Textdaten aus Parquet-Dateien, auf dem Cluster auch mit mehreren GPUs, und schreibt für jeden Lauf eine JSON-Datei mit allen Einstellungen und Ergebnissen. Er liegt in `src/infm_sota2/`, ein Modul pro Schritt.
 
 ## Module
 
@@ -11,7 +11,7 @@ In der Reihenfolge, in der ein Lauf sie braucht:
 | `__main__.py` | der Einstieg `python -m infm_sota2 <befehl>` |
 | `config.py` | liest eine TOML-Datei aus `configs/` und prüft jeden Schlüssel |
 | `env.py` | Arbeitsordner, Gerät, Rang unter `torchrun`, W&B-Modus und die Prozessgruppe für DDP |
-| `data.py` | bereinigt den Buchtext, teilt ihn in Training, Validierung und Test und baut Token-Fenster und Loader, dazu das Mini-Buch für Smoke-Läufe |
+| `data.py` | liest Parquet-Splits, baut Token-Fenster und Loader und schreibt die kleinen Parquet-Dateien für Smoke-Läufe |
 | `instruct.py` | liest SmolTalk (`messages` als JSONL oder Parquet), maskiert den Prompt und padet Antworten dynamisch für Instruction-Tuning |
 | `model.py` | `GPTModel` mit eigenen Bausteinen, `GPTModelV2` aus den Bausteinen von PyTorch, die GPT-2-Konfigurationen und die OpenAI-Gewichte |
 | `loop.py` | die Trainingsschleife `train`, dazu `evaluate` und die Checkpoints |
@@ -29,7 +29,7 @@ In der Reihenfolge, in der ein Lauf sie braucht:
 
 1. `config.load_config` liest die TOML-Datei. Fehlt ein Schlüssel oder ist einer unbekannt, bricht der Lauf mit dem Namen des Schlüssels ab.
 2. `env.Environment.detect` liest Rang und Zahl der Prozesse aus den Variablen von `torchrun`. Ab zwei Prozessen startet `env.init_distributed` die Prozessgruppe.
-3. `data.TextSplits.from_book` bereinigt den Buchtext aus dem Datenordner und teilt ihn.
+3. `data.TextSplits.from_parquet` lädt die konfigurierten Parquet-Splits aus dem Datenordner.
 4. `model.build_model` baut das Modell mit festem Seed. Ist `evaluate_pretrained` gesetzt, misst `report.ModelReport` vorher GPT-2 mit den OpenAI-Gewichten.
 5. `train.fit` trainiert mit `loop.train`. Ist `save_checkpoint` gesetzt, lädt es danach den Stand mit dem besten Validierungs-Loss zurück.
 6. `report.ModelReport` misst den Test-Loss und erzeugt die Texte.
@@ -44,10 +44,11 @@ Unter `torchrun` trainieren alle Prozesse mit. Nur Rang 0 loggt nach W&B, schrei
 | `python -m infm_sota2 check [--no-internet]` | Job 1, Teil 1: Umgebung prüfen |
 | `python -m infm_sota2 benchmark [--smoke]` | Job 1, Teil 2: Benchmark, Lauf Nr. 1 |
 | `python -m infm_sota2 train --config <datei> [--grid-index N]` | ein Trainingslauf, `--grid-index` wählt in der Suche eine Kombination |
-| `python -m infm_sota2 mini-book <ordner>` | schreibt das Mini-Buch für den Smoke-Lauf |
+| `python -m infm_sota2 mini-parquet <ordner>` | schreibt drei kleine Parquet-Splits für den Smoke-Lauf |
+| `python -m infm_sota2 fetch-data --config <datei>` | lädt den Hugging-Face-Datensatz aus `data.dataset` einmalig nach `data/<ID>/` |
 | `python -m infm_sota2 serve --config <datei> --checkpoint <datei>` | startet die Chat-API, siehe [api.md](api.md) |
 
-Lokal stellt man `uv run` davor. Auf dem Cluster laufen die Befehle über die Jobskripte, etwa `sbatch slurm/train.sbatch --config configs/smoke.toml`. Welche Jobs es gibt, steht in [dachs.md](dachs.md), welche Läufe es gibt und warum, in [cluster-training.md](cluster-training.md).
+Lokal stellt man `uv run` davor. Auf dem Cluster laufen die Befehle über die Jobskripte, etwa `sbatch slurm/train.sbatch --config configs/smoke-cpu.toml`. Welche Jobs es gibt, steht in [dachs.md](dachs.md), welche Läufe es gibt und warum, in [cluster-training.md](cluster-training.md).
 
 Instruction-Tuning läuft über ein eigenes Skript, weil es die Daten selbst baut und `train.run` mit `data=...` aufruft:
 
@@ -70,13 +71,13 @@ Auf dem Cluster schickt `sbatch slurm/train_instruct.sbatch` den Lauf mit `confi
 
 `start_from_pretrained = true` in einer TOML lädt `data/gpt2-small-124M.pth` statt neuer Zufallsgewichte. Dafür muss `model.context_length` bei `1024` bleiben, weil die Positionsgewichte von GPT-2 sonst nicht exakt passen. Den Ablauf von der Einrichtung bis zum Lauf beschreibt die [Kurzanleitung](instruct-quickstart.md).
 
-`--data` ist relativ zu `data/` oder absolut. Ohne `--data` gilt `data.file` aus der Konfiguration. Nur Antworten und ihre EOS-Tokens tragen zum Loss bei, Prompt und Padding sind `-100`.
+`--data` ist relativ zu `data/` oder absolut. Ohne `--data` gilt `data.instruct_files` aus der Konfiguration. Nur Antworten und ihre EOS-Tokens tragen zum Loss bei, Prompt und Padding sind `-100`.
 
 ## Etwas ändern
 
 - **Ein neuer Lauf** ist eine neue TOML-Datei in `configs/`. Am einfachsten kopiert man eine ähnliche und ändert die Werte. Jede Einstellung steht in der Datei; nur optionale Schlüssel wie `start_from_pretrained` haben einen Default.
 - **Eine neue Einstellung** braucht ein Feld in der passenden Datenklasse in `config.py`, einen Eintrag in der Schlüsseltabelle darunter, den Schlüssel in jeder Datei in `configs/` und einen Test in `tests/test_config.py`.
-- **Tests** liegen in `tests/test_<modul>.py`. `tests/helpers.py` hat ein winziges Modell, das Mini-Buch und eine Umgebung auf der CPU.
+- **Tests** liegen in `tests/test_<modul>.py`. `tests/helpers.py` hat ein winziges Modell, die Smoke-Parquet-Daten und eine Umgebung auf der CPU.
 - **Vor dem Commit** laufen die Checks aus der [README](../README.md#checks). Nach Änderungen an `config.py`, `results.py` oder `train.py` gehört das Notebook im Smoke-Test dazu:
   ```bash
   uv run --with nbclient python scripts/smoke_notebook.py notebooks/workbook_timo_cluster.ipynb ausgabe.txt

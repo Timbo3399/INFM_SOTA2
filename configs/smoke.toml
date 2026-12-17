@@ -1,7 +1,7 @@
-# Smoke-Lauf auf dem Cluster: Mini-Buch und winziges Modell, dauert wenige Minuten.
-# Prüft Slurm, torchrun, DDP, W&B-Modus, bf16, torch.compile, Checkpoint und
-# JSON-Datei. Bestanden: Der Job endet ohne Fehler, der Validierungs-Loss sinkt, und
-# die JSON-Datei liegt unter results/.
+# Smoke-Lauf auf dem Cluster: Parquet-Daten und winziges Modell, dauert wenige
+# Minuten. Prüft Slurm, torchrun, DDP, W&B-Modus, bf16, torch.compile, Checkpoint
+# und JSON-Datei. Bestanden: Der Job endet ohne Fehler, der Validierungs-Loss
+# sinkt, und die JSON-Datei liegt unter results/.
 #   sbatch slurm/train.sbatch --config configs/smoke.toml
 #   sbatch --nodes=2 slurm/train.sbatch --config configs/smoke.toml
 
@@ -14,12 +14,9 @@ save_checkpoint = true
 report = true
 
 [data]
-file = "mini-book.txt"  # schreibt bash slurm/setup.sh
-start_line = "PROLOGUE"
-end_line = "APPENDIX A"
-book_title = "THE BOOK OF TESTS"
-train_ratio = 0.8
-val_ratio = 0.1
+train_files = "smoke-train.parquet"
+val_files = "smoke-validation.parquet"
+test_files = "smoke-test.parquet"
 seq_len = 32
 
 [model]
@@ -43,7 +40,7 @@ compile_backend = "inductor"
 fused_adamw = true
 
 [generation]
-prompt = "Sentence number"  # so beginnt jeder Satz im Mini-Buch
+prompt = "Sentence number"  # so beginnt jeder Satz im Smoke-Datensatz
 samples = 3
 max_new_tokens = 40
 temperature = 0.8
