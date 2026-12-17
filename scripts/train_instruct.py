@@ -1,9 +1,9 @@
 """Instruction-Tuning mit SmolTalk über den bestehenden Trainingslauf.
 
 Das Skript liest eine normale TOML-Datei für Modell, Training und Report, baut
-statt der Buchdaten einen ``InstructSplits``-Datensatz und ruft ``train.run`` mit
-``data=...`` auf. Ohne ``--data`` gilt ``data.file`` aus der Konfiguration, mit
-``--mini`` entsteht ein kleines JSONL im SmolTalk-Schema.
+statt der Trainingsdaten einen ``InstructSplits``-Datensatz und ruft ``train.run``
+mit ``data=...`` auf. Ohne ``--data`` gilt ``data.instruct_files`` aus der
+Konfiguration, mit ``--mini`` entsteht ein kleines JSONL im SmolTalk-Schema.
 
 Beispiele::
 
@@ -65,8 +65,19 @@ def main(argv: list[str] | None = None) -> None:
 
     config = load_config(args.config)
     env = Environment.detect(smoke_test=args.mini)
+    if not args.mini and args.data is None and config.data.instruct_files is None:
+        parser.error("--config needs data.instruct_files or pass --data")
     path = _data_path(args, config, env)
     seq_len = config.data.seq_len if args.seq_len is None else args.seq_len
+    train_ratio = (
+        config.data.train_ratio if args.train_ratio is None else args.train_ratio
+    )
+    val_ratio = config.data.val_ratio if args.val_ratio is None else args.val_ratio
+    if train_ratio is None or val_ratio is None:
+        parser.error(
+            "--config needs data.train_ratio and data.val_ratio or pass "
+            "--train-ratio and --val-ratio"
+        )
     context_length = config.model["context_length"]
     assert isinstance(context_length, int)  # load_config hat den Typ geprüft
     if seq_len > context_length:
@@ -88,10 +99,8 @@ def main(argv: list[str] | None = None) -> None:
 
     data = InstructSplits.from_path(
         path,
-        train_ratio=config.data.train_ratio
-        if args.train_ratio is None
-        else args.train_ratio,
-        val_ratio=config.data.val_ratio if args.val_ratio is None else args.val_ratio,
+        train_ratio=train_ratio,
+        val_ratio=val_ratio,
         seq_len=seq_len,
         seed=config.seed,
         max_examples=args.limit,
@@ -100,7 +109,9 @@ def main(argv: list[str] | None = None) -> None:
         config,
         name=config.name if args.name is None else args.name,
         group=config.group if args.group is None else args.group,
-        data=replace(config.data, file=_record_path(path, env), seq_len=seq_len),
+        data=replace(
+            config.data, instruct_files=_record_path(path, env), seq_len=seq_len
+        ),
     )
 
     if env.rank == 0:
@@ -123,10 +134,14 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def _data_path(args: argparse.Namespace, config: RunConfig, env: Environment) -> Path:
-    """Mini-Datei schreiben oder ``--data``/``data.file`` unter ``data/`` auflösen."""
+    """Mini-Datei schreiben oder ``--data``/``data.instruct_files`` auflösen."""
     if args.mini:
         return env.data_dir / write_mini_smoltalk(env.data_dir)
-    path = Path(config.data.file) if args.data is None else args.data
+    if args.data is not None:
+        path = args.data
+    else:
+        assert config.data.instruct_files is not None
+        path = Path(config.data.instruct_files)
     path = path.expanduser()
     return path if path.is_absolute() else env.data_dir / path
 

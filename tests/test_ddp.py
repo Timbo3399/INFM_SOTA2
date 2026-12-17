@@ -19,9 +19,9 @@ import torch.distributed as dist
 from torch.multiprocessing.spawn import spawn
 
 from infm_sota2.config import TrainSettings, load_config
-from infm_sota2.data import TextSplits
+from infm_sota2.data import TextSplits, write_smoke_parquet
 from infm_sota2.train import fit, run
-from tests.helpers import MINI_BOOK, local_env, tiny_model, write_mini_book
+from tests.helpers import MINI_BOOK, local_env, slow, tiny_model, write_mini_book
 
 ROOT = Path(__file__).resolve().parent.parent
 WORLD_SIZE = 2
@@ -76,7 +76,7 @@ def worker(rank: int, root: str) -> None:
 
 
 def smoke_run(base: Path, data_dir: Path, rank: int, world_size: int) -> None:
-    """Der Smoke-Lauf aus configs/smoke-cpu.toml, wie unter torchrun."""
+    """Der Smoke-Lauf aus configs/Custom-parquet.toml, wie unter torchrun."""
     base.mkdir(parents=True, exist_ok=True)
     env = replace(
         local_env(base),
@@ -84,8 +84,8 @@ def smoke_run(base: Path, data_dir: Path, rank: int, world_size: int) -> None:
         rank=rank,
         world_size=world_size,
     )
-    # smoke-cpu.toml mit bf16, compile und Report, gekürzt auf eine kurze Epoche
-    config = load_config(ROOT / "configs" / "smoke-cpu.toml")
+    # Custom-parquet.toml mit bf16, compile und Report, gekürzt auf eine kurze Epoche
+    config = load_config(ROOT / "configs" / "Custom-parquet.toml")
     config = replace(
         config,
         data=replace(config.data, max_chars={"train": 3000, "val": 600, "test": 600}),
@@ -97,6 +97,7 @@ def smoke_run(base: Path, data_dir: Path, rank: int, world_size: int) -> None:
     (base / "returned.json").write_text(json.dumps(record), encoding="utf-8")
 
 
+@slow
 @unittest.skipUnless(dist.is_available() and dist.is_gloo_available(), "braucht Gloo")
 class DistributedDataParallelTest(unittest.TestCase):
     @classmethod
@@ -106,6 +107,7 @@ class DistributedDataParallelTest(unittest.TestCase):
         cls.root = Path(cls.tmp.name)
         (cls.root / "data").mkdir()
         write_mini_book(cls.root / "data")
+        write_smoke_parquet(cls.root / "data")
         spawn(worker, args=(cls.tmp.name,), nprocs=WORLD_SIZE, join=True)
         train_once(cls.root / "single", cls.root / "data", rank=0, world_size=1)
 

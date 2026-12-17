@@ -12,8 +12,8 @@
 # Smoke-Lauf und Läufe Nr. 2, 3 und 5 bis 8. Abschicken aus dem eigenen Klon, die
 # Knotenzahl beim Abschicken. Alles hinter dem Skript geht an
 # python -m infm_sota2 train:
-#   sbatch slurm/train.sbatch --config configs/smoke.toml
-#   sbatch --nodes=2 slurm/train.sbatch --config configs/lotr-small-main.toml
+#   sbatch slurm/train.sbatch --config configs/Custom-parquet.toml
+#   sbatch --nodes=2 slurm/train.sbatch --config configs/Custom-parquet.toml
 set -euo pipefail
 
 if [[ ! -f "$SLURM_SUBMIT_DIR/pyproject.toml" ]]; then

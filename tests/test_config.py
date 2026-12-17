@@ -5,7 +5,6 @@ from pathlib import Path
 from unittest import TestCase
 
 from infm_sota2.config import load_config, with_grid
-from infm_sota2.model import GPT2_LARGE_CONFIG, GPT2_MEDIUM_CONFIG
 
 CONFIGS = Path(__file__).resolve().parent.parent / "configs"
 SMOKE_CPU = (CONFIGS / "smoke-cpu.toml").read_text(encoding="utf-8")
@@ -47,18 +46,29 @@ class LoadConfigTest(ConfigTestCase):
         self.assertIsNone(config.data.max_chars)
 
     def test_every_config_file_loads(self):
-        paths = sorted(CONFIGS.glob("*.toml"))
-        self.assertGreaterEqual(len(paths), 3)
-        for path in paths:
+        for path in sorted(CONFIGS.glob("*.toml")):
             with self.subTest(config=path.name):
                 load_config(path)
+
+    def test_book_config_key_is_rejected(self):
+        text = self.changed(
+            'train_files = "smoke-train.parquet"\n', 'file = "mini-book.txt"\n'
+        )
+
+        with self.assertRaisesRegex(ValueError, "data.*file"):
+            self.load(text)
+
+    def test_test_files_is_optional(self):
+        config = self.load(self.changed('test_files = "smoke-test.parquet"\n', ""))
+        self.assertIsNone(config.data.test_files)
 
     def test_smoltalk_config_points_to_parquet_folder(self):
         config = load_config(CONFIGS / "smoltalk-small.toml")
 
-        self.assertEqual(config.data.file, "smoltalk/data/all")
+        self.assertEqual(config.data.instruct_files, "smoltalk/data/all")
         self.assertEqual(config.group, "week6-instruct")
         self.assertEqual(config.data.seq_len, 256)
+        self.assertEqual(config.data.train_ratio, 0.9)
 
     # Der Warmstart-Schlüssel ist optional, bestehende Läufe bleiben beim Zufallsstart.
     def test_start_from_pretrained_defaults_to_false(self):
@@ -70,15 +80,6 @@ class LoadConfigTest(ConfigTestCase):
         self.assertTrue(config.start_from_pretrained)
         self.assertEqual(config.model["context_length"], 1024)
         self.assertEqual(config.data.seq_len, 512)
-
-    def test_model_configs_match_constants(self):
-        for file, expected in {
-            "lotr-medium.toml": GPT2_MEDIUM_CONFIG,
-            "lotr-large.toml": GPT2_LARGE_CONFIG,
-        }.items():
-            with self.subTest(config=file):
-                model = load_config(CONFIGS / file).model
-                self.assertEqual(model, {**expected, "context_length": 256})
 
     def test_missing_key_is_named(self):
         with self.assertRaisesRegex(ValueError, "epochs"):

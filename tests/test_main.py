@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import TestCase, mock
 
 from infm_sota2.__main__ import COMMANDS, USAGE, main
+from tests.helpers import slow
 
 
 class MainTest(TestCase):
@@ -19,8 +20,18 @@ class MainTest(TestCase):
         fake.assert_called_once_with(["--config", "x.toml"])
 
     def test_every_command_is_listed(self):
-        # Diese vier rufen die Skripte in slurm/ auf
-        self.assertEqual(set(COMMANDS), {"check", "benchmark", "train", "mini-book"})
+        # Die ersten vier rufen die Skripte in slurm/ auf
+        self.assertEqual(
+            set(COMMANDS),
+            {
+                "check",
+                "benchmark",
+                "train",
+                "mini-parquet",
+                "fetch-data",
+                "serve",
+            },
+        )
         for name in COMMANDS:
             with self.subTest(command=name):
                 self.assertIn(name, USAGE)
@@ -42,12 +53,13 @@ class MainTest(TestCase):
                     main([flag])
                 self.assertIn(USAGE, stdout.getvalue())
 
-    def test_mini_book_command_writes_the_book(self):
+    def test_mini_parquet_command_writes_shards(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
-            main(["mini-book", tmp])
+            main(["mini-parquet", tmp])
 
-            self.assertTrue((Path(tmp) / "mini-book.txt").is_file())
+            self.assertTrue((Path(tmp) / "smoke-train.parquet").is_file())
 
+    @slow
     def test_python_m_runs_the_entry_point(self):
         result = subprocess.run(
             [sys.executable, "-m", "infm_sota2"],

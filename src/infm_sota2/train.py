@@ -66,6 +66,7 @@ def run(
     job_id: str | None,
     repo_dir: Path,
     data: TextSplits | InstructSplits | None = None,
+    init_checkpoint: Path | None = None,
 ) -> dict[str, object]:
     """Ein Lauf von den Daten bis zur JSON-Datei, gibt den Datensatz zurück.
 
@@ -73,25 +74,37 @@ def run(
     nur mit und geben ``{}`` zurück. Bei ``FloatingPointError`` (Loss NaN) und
     ``torch.OutOfMemoryError`` landet der Lauf mit dem Fehler und ohne Loss in der
     Datei, danach geht der Fehler weiter. So bleibt ein gescheiterter Lauf in der
-    Auswertung sichtbar. ``data`` ersetzt die Buchdaten, etwa für Instruction-
-    Tuning; ohne ``data`` liest der Lauf wie bisher ``config.data``.
+    Auswertung sichtbar. ``data`` ersetzt die Parquet-Daten, etwa für Instruction-
+    Tuning; ohne ``data`` liest der Lauf ``config.data``. Mit ``init_checkpoint``
+    startet das Training von gespeicherten Gewichten.
     """
     if config.train.precision == "fp16-mixed" and env.device.type != "cuda":
         raise ValueError("fp16-mixed needs CUDA (GradScaler)")
-    if data is None:
-        # Ohne data bleibt der bisherige Buchpfad unverändert.
-        book = env.data_dir / config.data.file
-        if not book.is_file():
-            raise FileNotFoundError(
-                f"{book} not found. `bash slurm/setup.sh` writes the mini book and "
-                "lists what is missing; set SOTA2_DATA_DIR if the data lives in "
-                "another folder."
-            )
-        data_fields = asdict(config.data)
-        seq_len = data_fields.pop("seq_len")
-        data = TextSplits.from_book(env.data_dir, seq_len=seq_len, **data_fields)
-
     label = f"{config.name}-gpus{env.world_size}"
+    checkpoint_name = f"{label}.pth" if config.save_checkpoint else None
+    if init_checkpoint is not None and checkpoint_name is not None:
+        output_checkpoint = env.checkpoint_dir / checkpoint_name
+        if output_checkpoint.exists() and output_checkpoint.samefile(init_checkpoint):
+            raise ValueError(
+                f"The output checkpoint would overwrite {init_checkpoint}. "
+                "Change the run name in the config or set save_checkpoint = false."
+            )
+    if data is None:
+        if config.data.train_files is None or config.data.val_files is None:
+            raise ValueError(
+                "Training without data needs [data].train_files and [data].val_files; "
+                "for [data].instruct_files use scripts/train_instruct.py."
+            )
+        data = TextSplits.from_parquet(
+            env.data_dir,
+            train_files=config.data.train_files,
+            val_files=config.data.val_files,
+            test_files=config.data.test_files,
+            seq_len=config.data.seq_len,
+            max_chars=config.data.max_chars,
+            dataset=config.data.dataset,
+        )
+
     main_process = env.rank == 0
     context_length = config.model["context_length"]
     assert isinstance(context_length, int)  # load_config hat den Typ geprüft
@@ -142,6 +155,8 @@ def run(
             model = load_pretrained(model_cls, config.model, weights, env.device)
         else:
             model = build_model(model_cls, config.model, config.seed, env.device)
+        if init_checkpoint is not None:
+            load_checkpoint(init_checkpoint, model)
         if env.device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(env.device)
         start = time.perf_counter()
@@ -153,7 +168,7 @@ def run(
             config.seed,
             name=f"{label}-{user}",
             group=config.group,
-            checkpoint_name=f"{label}.pth" if config.save_checkpoint else None,
+            checkpoint_name=checkpoint_name,
             wandb_config=asdict(config) | {"user": user, "job_id": job_id},
         )
         if not main_process:
@@ -379,6 +394,9 @@ def main(argv: list[str] | None = None) -> None:
         prog="python -m infm_sota2 train",
         description="Ein Trainingslauf nach einer TOML-Datei aus configs/",
     )
+    parser.add_argument(
+        "--resume", type=Path, help="Start a new training run from .pth weights."
+    )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument(
         "--grid-index",
@@ -392,6 +410,13 @@ def main(argv: list[str] | None = None) -> None:
     env = Environment.detect(smoke_test=False)
     init_distributed(env)
     try:
-        run(config, env, getpass.getuser(), os.environ.get("SLURM_JOB_ID"), REPO_DIR)
+        run(
+            config,
+            env,
+            getpass.getuser(),
+            os.environ.get("SLURM_JOB_ID"),
+            REPO_DIR,
+            init_checkpoint=args.resume,
+        )
     finally:
         destroy_distributed(env)

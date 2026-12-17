@@ -2,7 +2,7 @@
 #   uv run --with pyarrow python scripts/train_instruct.py \
 #     --config configs/smoltalk-small.toml --data smoltalk/data/all --limit 50000
 # Der Datensatz liegt als Parquet unter data/smoltalk/data/all/ (train-* und test-*).
-# Die Buchfelder in [data] bleiben leer, weil train_instruct.py die Daten selbst baut.
+# data.instruct_files zeigt darauf; train_instruct.py baut daraus die Splits.
 # Deshalb diese Datei nur über scripts/train_instruct.py starten, nicht über train.
 
 name = "smoltalk-small"
@@ -14,10 +14,7 @@ save_checkpoint = true
 report = true
 
 [data]
-file = "smoltalk/data/all"
-start_line = ""  # ungenutzt beim Instruction-Tuning
-end_line = ""
-book_title = ""
+instruct_files = "smoltalk/data/all"
 train_ratio = 0.9
 val_ratio = 0.05
 seq_len = 256

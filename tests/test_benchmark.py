@@ -21,7 +21,7 @@ from infm_sota2.benchmark import (
     slide20_variants,
 )
 from infm_sota2.model import GPTModel, GPTModelV2
-from tests.helpers import TINY_CONFIG, tiny_model
+from tests.helpers import TINY_CONFIG, slow, tiny_model
 
 CPU = torch.device("cpu")
 TINY_FLOPS = 41_856  # 6 · 6464 Linear-Gewichte + 12 · 2 Schichten · 8 Tokens · 16 Dim.
@@ -94,6 +94,7 @@ class BenchmarkTest(TestCase):
             with self.subTest(variant=variant.name):
                 self.assertIsNone(self.bench.run(variant).error)
 
+    @slow
     def test_compiled_variant_runs(self):
         variant = Variant("V2 compile", GPTModelV2, "fp32", "auto", "eager")
 
@@ -196,6 +197,7 @@ class BatchScanTest(TestCase):
         self.assertIsNone(results[0][1].error)
         self.assertEqual(results[1][1].error, "zu wenig Speicher")
 
+    @slow
     def test_batch_scan_compiles_fresh_for_each_batch_size(self):
         # Sonst sammelt torch.compile pro Batchgröße eine Kompilierung an, und nach
         # dem Limit liefen spätere Batchgrößen still ohne compile
@@ -221,8 +223,13 @@ class BenchmarkMainTest(TestCase):
         os.chdir(self.old_cwd)
         self.tmp.cleanup()
 
+    @slow
     def test_benchmark_smoke_writes_json(self):
-        with redirect_stdout(io.StringIO()):
+        with (
+            mock.patch("torch.cuda.is_available", return_value=False),
+            mock.patch("infm_sota2.check._driver_version", return_value=None),
+            redirect_stdout(io.StringIO()),
+        ):
             main(["--smoke"])
 
         files = list(Path(self.tmp.name).glob("results/week06/*/benchmark/*.json"))

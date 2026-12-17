@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 
 from infm_sota2.check import collect_info, format_info
-from tests.helpers import local_env
+from tests.helpers import local_env, slow
 
 
 class CollectInfoTest(unittest.TestCase):
@@ -30,12 +30,12 @@ class CollectInfoTest(unittest.TestCase):
 
     def test_data_files_lists_present_inputs(self):
         (self.base / "data").mkdir()
-        (self.base / "data" / "mini-book.txt").write_text("x", encoding="utf-8")
+        (self.base / "data" / "smoke-train.parquet").write_text("x", encoding="utf-8")
 
         info = collect_info(local_env(self.base), check_internet=False)
 
         self.assertEqual(info["data_dir"], str(self.base / "data"))
-        self.assertEqual(info["data_files"], ["mini-book.txt"])
+        self.assertEqual(info["data_files"], ["smoke-train.parquet"])
 
     def test_format_info_lists_every_key(self):
         info = collect_info(local_env(self.base), check_internet=False)
@@ -49,6 +49,7 @@ class CollectInfoTest(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "torchrun mit Gloo nur unter Linux und macOS")
 class CheckMainTest(unittest.TestCase):
+    @slow
     def test_two_processes_reduce_over_all_ranks(self):
         # Wie auf dem Cluster mit zwei Knoten, hier zwei CPU-Prozesse mit Gloo
         torchrun = shutil.which("torchrun", path=str(Path(sys.executable).parent))
@@ -65,6 +66,7 @@ class CheckMainTest(unittest.TestCase):
                     "--no-internet",
                 ],
                 cwd=tmp,
+                env={**os.environ, "CUDA_VISIBLE_DEVICES": ""},
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

@@ -45,13 +45,23 @@ Unter Linux lädt `uv sync` torch mit CUDA 13.0, das sind mehrere GB. Windows un
 Alle Befehle laufen über einen Einstieg, `uv run python -m infm_sota2 -h` zeigt sie. Ein Smoke-Lauf auf dem eigenen Rechner dauert Sekunden:
 
 ```bash
-uv run python -m infm_sota2 mini-book data
+uv run python -m infm_sota2 mini-parquet data
 uv run python -m infm_sota2 train --config configs/smoke-cpu.toml
 ```
 
 Das Ergebnis landet unter `results/week06/<benutzer>/week6-smoke/` und endet auf `-local.json`. Solche Dateien gehören nicht ins Repo. Eine vorhandene Ergebnisdatei wird nie überschrieben, vor einem zweiten Smoke-Lauf also die alte `-local.json` löschen. Sonst bricht er am Ende mit `FileExistsError` ab.
 
 Die echten Läufe starten auf dem Cluster mit `sbatch`, die Anleitung steht in [docs/dachs.md](docs/dachs.md). Ausgewertet werden sie in `notebooks/workbook_timo_cluster.ipynb`. Instruction-Tuning mit SmolTalk startet dort mit `sbatch slurm/train_instruct.sbatch`; zum Loslegen gibt es die [Kurzanleitung](docs/instruct-quickstart.md).
+
+Ein Checkpoint lässt sich als OpenAI-kompatible Chat-API ausliefern, damit die offizielle `openai`-Bibliothek oder eine Chat-Oberfläche nur die `base_url` ändern muss:
+
+```bash
+uv run python -m infm_sota2 serve \
+  --config configs/smoltalk-small-pretrained.toml \
+  --checkpoint checkpoints/smoltalk-small-pretrained-gpus1.pth
+```
+
+Endpunkte, Streaming und Beispiele stehen in [docs/api.md](docs/api.md).
 
 ## Checks
 
@@ -61,6 +71,8 @@ uv run ruff format --check
 uv run pyright
 uv run python -m unittest discover -s tests -p 'test*.py'
 ```
+
+Lokal überspringt `unittest` die langen End-to-End-Tests (ganze Trainingsläufe, Unterprozesse), damit der Lauf kurz bleibt. Alle Tests laufen mit `SOTA2_SLOW_TESTS=1` vor dem Befehl, die CI setzt das immer.
 
 Dieselben Checks laufen in der CI bei jedem Pull Request und bei jedem Push auf `main` und `week/**`, der Git-Hook führt sie vor jedem Commit aus. Ruff-Fehler behebt meist `uv run ruff check --fix` und danach `uv run ruff format`. `git commit --no-verify` überspringt den Hook im Notfall, die CI prüft trotzdem.
 

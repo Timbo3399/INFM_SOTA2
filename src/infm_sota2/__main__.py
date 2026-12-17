@@ -7,13 +7,15 @@ Die Optionen eines Befehls zeigt ``python -m infm_sota2 <befehl> -h``.
 import sys
 from collections.abc import Callable
 
-from infm_sota2 import benchmark, check, data, train
+from infm_sota2 import benchmark, check, data, serve, train
 
 COMMANDS: dict[str, Callable[[list[str] | None], None]] = {
     "check": check.main,  # Job 1: Umgebung prüfen
     "benchmark": benchmark.main,  # Job 1: Lauf Nr. 1
     "train": train.main,  # ein Lauf nach einer TOML-Datei
-    "mini-book": data.main,  # Mini-Buch für den Smoke-Lauf
+    "mini-parquet": data.main,  # Parquet-Dateien für den Smoke-Lauf
+    "fetch-data": data.fetch_main,  # Hugging-Face-Datensatz vorab laden
+    "serve": serve.main,  # OpenAI-kompatible Chat-API starten
 }
 USAGE = f"Aufruf: python -m infm_sota2 {{{','.join(COMMANDS)}}} [optionen]"
 
