@@ -1,4 +1,5 @@
 import hashlib
+import math
 import tempfile
 from pathlib import Path
 from unittest import TestCase
@@ -363,6 +364,15 @@ class GPTModelV3Test(TestCase):
             return (qm * kn).sum()
 
         torch.testing.assert_close(score(2, 5), score(20, 23))
+
+    def test_rope_rotates_by_expected_angle(self):
+        # Der Abstandstest gilt auch ganz ohne Drehung, deshalb hier der Winkel selbst
+        cos, sin = rope_tables(head_dim=2, context_length=8, theta=10000.0)
+        x = torch.tensor([1.0, 0.0]).view(1, 1, 1, 2)
+        rotated = apply_rope(x, cos[3:4], sin[3:4])
+        torch.testing.assert_close(
+            rotated.flatten(), torch.tensor([math.cos(3), math.sin(3)])
+        )
 
     def test_gqa_matches_repeated_kv(self):
         # Attention eines Blocks gegen eine Referenz: K und V per repeat_interleave

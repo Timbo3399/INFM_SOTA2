@@ -9,6 +9,7 @@ Gloo auf der CPU, so lässt sich der Code lokal mit
 
 import os
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -109,7 +110,14 @@ def init_distributed(env: Environment) -> None:
         torch.cuda.set_device(env.device)
     if env.world_size > 1:
         backend = "nccl" if env.device.type == "cuda" else "gloo"
-        dist.init_process_group(backend, rank=env.rank, world_size=env.world_size)
+        # Während Rang 0 einen Checkpoint schreibt (beim Hauptlauf rund 12 GB),
+        # warten die anderen Ränge. Der Standard von 10 Minuten reicht nicht sicher.
+        dist.init_process_group(
+            backend,
+            rank=env.rank,
+            world_size=env.world_size,
+            timeout=timedelta(minutes=30),
+        )
 
 
 def destroy_distributed(env: Environment) -> None:

@@ -1,7 +1,8 @@
 import math
+import os
 import tempfile
 from pathlib import Path
-from unittest import TestCase
+from unittest import TestCase, mock
 
 import torch
 from torch import nn
@@ -273,3 +274,24 @@ class CheckpointTest(TestCase):
         self.assertEqual(metadata, {"lr": 4e-4})
         for key, value in original.state_dict().items():
             self.assertTrue(torch.equal(value, restored.state_dict()[key]), key)
+
+    def test_checkpoint_is_read_on_the_cpu(self):
+        # last.pt hat rund 12 GB samt Adam-Zustand. Liegt das Modell woanders, hier
+        # auf "meta" statt auf der GPU, kommt die Datei trotzdem nur in den
+        # CPU-Speicher.
+        loads = []
+        real_load = torch.load
+
+        def spy(*args, **kwargs):
+            loads.append(kwargs)
+            return real_load(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.pth"
+            save_checkpoint(path, tiny_model(seed=1), {"lr": 1.0})
+            with mock.patch("infm_sota2.loop.torch.load", side_effect=spy):
+                metadata = load_checkpoint(path, tiny_model(seed=2).to("meta"))
+
+        self.assertEqual(metadata, {"lr": 1.0})
+        self.assertEqual(torch.device(loads[0]["map_location"]), torch.device("cpu"))
+        self.assertEqual(loads[0].get("mmap", False), os.name != "nt")

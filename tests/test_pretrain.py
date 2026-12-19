@@ -1,6 +1,7 @@
 import io
+import os
 import tempfile
-from contextlib import nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -20,6 +21,8 @@ from infm_sota2.pretrain import (
     load_pretrain_config,
     main,
     make_optimizer,
+    save_state,
+    shared_training_files,
     total_steps,
     train_steps,
 )
@@ -72,6 +75,7 @@ def run_steps(
     poison_weights=False,
     return_reason=False,
     return_log=False,
+    return_both=False,
     rank=0,
     world_size=1,
     **kwargs,
@@ -102,6 +106,8 @@ def run_steps(
         lambda data, i: metrics.update({i: data}),
         lambda i: (False, i == steps, "stop"),
     )
+    if return_both:
+        return model.state_dict(), metrics
     if return_log:
         return metrics
     if return_reason:
@@ -118,13 +124,15 @@ class PretrainTest(TestCase):
         self.folder = self.tmp / "checkpoints" / "smoke-pretrain"
         self.path = self.folder / "last.pt"
 
-    def launch(self, *args, stop=None, deadline=False):
-        out = io.StringIO()
+    def launch(self, *args, stop=None, deadline=False, crash=False):
+        out = self.out = io.StringIO()
         original = torch.optim.AdamW.step
         calls = 0
 
         def step(opt, *a, **kw):
             nonlocal calls
+            if crash:
+                raise RuntimeError("Absturz")
             result = original(opt, *a, **kw)
             calls += 1
             if calls == stop and not deadline:
@@ -145,14 +153,23 @@ class PretrainTest(TestCase):
             main(["--config", str(self.config), *args])
         return out.getvalue()
 
-    def pause(self):
-        self.assertIn("Angehalten (STOP)", self.launch("--tokens", "384", stop=3))
+    def pause(self, tokens="384"):
+        """Ein Schritt sind 64 Tokens, 384 also 6 Schritte. Pause bei Schritt 3."""
+        self.assertIn("Angehalten (STOP)", self.launch("--tokens", tokens, stop=3))
         self.assertFalse((self.folder / "DONE").exists())
         (self.folder / "STOP").unlink()
         self.assertEqual(self.read()["metadata"]["step"], 3)
 
     def read(self):
         return torch.load(self.path, weights_only=True)
+
+    def set_decay_fraction(self, value):
+        self.config.write_text(
+            self.config.read_text(encoding="utf-8").replace(
+                "decay_fraction = 0.2", f"decay_fraction = {value}"
+            ),
+            encoding="utf-8",
+        )
 
     def test_resume_is_exact(self):
         self.pause()
@@ -208,17 +225,171 @@ class PretrainTest(TestCase):
         with self.assertRaisesRegex(ValueError, "train.bin"):
             self.launch("--resume", "auto")
 
-    def test_shorter_budget(self):
-        self.pause()
+    def test_shorter_budget_starts_decay_now(self):
+        # Budget 10 Schritte, Abfall ab Schritt 5, Pause bei Schritt 3. Mit einem
+        # Budget von 4 Schritten begänne der Abfall regulär bei 2, erwartet ist 3.
+        self.set_decay_fraction("0.5")
+        self.pause(tokens="640")
         self.launch("--resume", "auto", "--tokens", "256")
         self.assertEqual(self.read()["metadata"]["decay_start"], 3)
 
+    def test_raising_budget_after_decay_start_is_refused(self):
+        self.set_decay_fraction("0.5")
+        self.pause()  # 6 Schritte, Abfall ab Schritt 3, also schon begonnen
+        before = self.path.stat().st_mtime_ns
+        with self.assertRaisesRegex(ValueError, "raised before the decay starts"):
+            self.launch("--resume", "auto", "--tokens", "512")
+        self.assertEqual(before, self.path.stat().st_mtime_ns)
+
+    def test_raising_budget_before_decay_start_is_allowed(self):
+        self.pause()  # Abfall ab Schritt 5
+        self.launch("--resume", "auto", "--tokens", "512")
+        meta = self.read()["metadata"]
+        self.assertEqual(
+            (meta["tokens"], meta["step"], meta["decay_start"]), (512, 8, 6)
+        )
+
+    def test_new_budget_is_saved_at_start(self):
+        # Absturz vor der ersten regulären Sicherung: last.pt hat das neue Budget
+        self.pause()
+        with (
+            self.assertRaisesRegex(RuntimeError, "Absturz"),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.launch("--resume", "auto", "--tokens", "320", crash=True)
+        meta = self.read()["metadata"]
+        self.assertEqual((meta["tokens"], meta["step"]), (320, 3))
+
+    def test_resume_with_smaller_micro_batch(self):
+        # Der Weg der Anleitung nach OutOfMemoryError
+        self.pause()
+        out = self.launch("--resume", "auto", "--micro-batch-size", "4")
+        self.assertIn("Accumulation 2", out)
+        self.assertIn("Fertig (Budget erreicht)", out)
+        self.assertEqual(self.read()["metadata"]["step"], 6)
+
     def test_deadline(self):
+        self.assertIn("Pausiert (Frist)", self.launch("--stop-at", "2", deadline=True))
+        self.assertEqual(self.read()["metadata"]["step"], 2)
+
+    def test_deadline_before_first_step_exits_one(self):
         with self.assertRaises(SystemExit) as err:
             self.launch("--stop-at", "0")
         self.assertEqual(err.exception.code, 1)
-        self.assertIn("Pausiert (Frist)", self.launch("--stop-at", "2", deadline=True))
-        self.assertEqual(self.read()["metadata"]["step"], 2)
+        self.assertIn("Frist vor dem ersten Schritt", self.out.getvalue())
+        self.assertFalse(self.path.exists())
+
+    def test_stop_before_first_step_exits_zero(self):
+        self.pause()
+        before = self.path.stat().st_mtime_ns
+        (self.folder / "STOP").touch()
+        self.assertIn("Angehalten (STOP)", self.launch("--resume", "auto"))
+        self.assertFalse((self.folder / "DONE").exists())
+        self.assertEqual(before, self.path.stat().st_mtime_ns)
+
+    def test_budget_reached_at_start_writes_done(self):
+        self.pause()
+        self.assertIn(
+            "Fertig (Budget erreicht)",
+            self.launch("--resume", "auto", "--tokens", "192"),
+        )
+        self.assertTrue((self.folder / "DONE").exists())
+        self.assertEqual(self.read()["metadata"]["tokens"], 192)
+
+    def test_wandb_marks_crash_as_failed(self):
+        err = io.StringIO()
+        finished = []
+
+        class FakeRun:
+            def log(self, *args, **kwargs):
+                pass
+
+            def finish(self, exit_code=None):
+                finished.append((exit_code, err.getvalue()))
+
+        def nan_loss(*args):
+            return torch.tensor(float("nan"), requires_grad=True)
+
+        with (
+            patch("infm_sota2.pretrain.wandb.init", return_value=FakeRun()),
+            redirect_stderr(err),
+        ):
+            self.pause()
+            with (
+                patch("infm_sota2.pretrain.batch_loss", side_effect=nan_loss),
+                self.assertRaisesRegex(FloatingPointError, "Loss is nan"),
+            ):
+                self.launch("--resume", "auto")
+        self.assertEqual(len(finished), 2)
+        self.assertIsNone(finished[0][0])
+        exit_code, printed = finished[1]
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Loss is nan", printed)
+
+    def test_checkpoint_is_synced_before_rename(self):
+        config = load_pretrain_config(self.config)
+        model = GPTModelV3(config.model)
+        calls = []
+        real_fsync, real_replace = os.fsync, os.replace
+
+        def fsync(fd):
+            calls.append("fsync")
+            real_fsync(fd)
+
+        def replace_file(src, dst):
+            calls.append("replace")
+            real_replace(src, dst)
+
+        with (
+            patch("infm_sota2.pretrain.os.fsync", side_effect=fsync),
+            patch("infm_sota2.pretrain.os.replace", side_effect=replace_file),
+        ):
+            save_state(
+                self.path,
+                model,
+                make_optimizer(model, config.train),
+                RunState(0, 0, 64, 1, "x"),
+                config,
+            )
+        self.assertEqual(calls, ["fsync", "replace"])
+        self.assertEqual(self.read()["metadata"]["wandb_run_id"], "x")
+
+    def test_ranks_take_file_list_from_rank_zero(self):
+        # Rang 1 sieht schon eine neue Datei, nimmt aber die Liste von Rang 0
+        data = self.tmp / "data"
+        write_bin(data / "a.bin", range(16))
+        env = replace(local_env(self.tmp), rank=1, world_size=2)
+        state = RunState(0, 0, 0, 0, "x")
+
+        def broadcast(payload, src):
+            self.assertEqual(src, 0)
+            payload[0] = [{"train.bin": 2050}]
+
+        with patch(
+            "infm_sota2.pretrain.dist.broadcast_object_list", side_effect=broadcast
+        ):
+            files = shared_training_files(state, data, env)
+        self.assertEqual(files, [data / "train.bin"])
+        self.assertEqual(state.file_groups, [{"train.bin": 2050}])
+
+    def test_rank_zero_error_reaches_all_ranks(self):
+        env = replace(local_env(self.tmp), rank=1, world_size=2)
+
+        def broadcast(payload, src):
+            payload[0] = "Missing or resized training file: train.bin"
+
+        with (
+            patch(
+                "infm_sota2.pretrain.dist.broadcast_object_list", side_effect=broadcast
+            ),
+            self.assertRaisesRegex(ValueError, "train.bin"),
+        ):
+            shared_training_files(RunState(0, 0, 0, 0, "x"), self.tmp / "data", env)
+
+    def test_smoke_run_has_own_wandb_group(self):
+        smoke = load_pretrain_config(CONFIGS / "smoke-pretrain.toml")
+        main_run = load_pretrain_config(CONFIGS / "hauptlauf.toml")
+        self.assertNotEqual(smoke.group, main_run.group)
 
     def test_budget_and_path(self):
         self.assertEqual(self.launch("--print-run-dir").strip(), str(self.folder))
@@ -265,14 +436,24 @@ class PretrainTest(TestCase):
         )  # gespeicherter Beginn lag noch vor uns
 
     def test_started_decay_stays_fixed(self):
-        self.assertEqual(decay_start(5000, 0.2, step=900, saved=800), 800)
+        # kleineres Budget nach Beginn des Abfalls
+        self.assertEqual(decay_start(950, 0.2, step=900, saved=800), 800)
 
     def test_accumulation_matches_one_big_micro_batch(self):
-        # micro_batch_size 2 und 8 bei batch_size 8: gleiche Gewichte nach 3 Schritten
-        a = run_steps(self.tmp, micro_batch_size=2, steps=3)
-        b = run_steps(self.tmp, micro_batch_size=8, steps=3)
-        for key in a:
-            torch.testing.assert_close(a[key], b[key], rtol=1e-4, atol=1e-5)
+        # micro_batch_size 2 und 8 bei batch_size 8: gleicher Loss und gleiche
+        # Gradientennorm vor dem Clipping. Gleiche Gewichte reichen nicht: AdamW
+        # gleicht einen konstanten Faktor aus, ein fehlendes / accum fiele nicht auf.
+        a = run_steps(
+            self.tmp, micro_batch_size=2, steps=3, log_every=1, return_log=True
+        )
+        b = run_steps(
+            self.tmp, micro_batch_size=8, steps=3, log_every=1, return_log=True
+        )
+        for step in (1, 2, 3):
+            for key in ("train/loss", "train/grad_norm"):
+                self.assertAlmostEqual(
+                    a[step][key], b[step][key], places=5, msg=f"{key}, Schritt {step}"
+                )
 
     def test_batch_size_must_split_evenly(self):
         with self.assertRaisesRegex(

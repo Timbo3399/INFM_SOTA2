@@ -5,6 +5,7 @@ import math
 import os
 import time
 import tomllib
+import traceback
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -176,6 +177,28 @@ class RunState:
             parts.append(window_order(count, seed + i) + offset)
             offset += count
         return torch.cat(parts)
+
+
+def shared_training_files(state: RunState, data: Path, env: Environment) -> list[Path]:
+    """Rang 0 liest die Dateiliste, alle anderen Ränge übernehmen sie.
+
+    Schreibt ``prepare-tokens`` gerade noch eine Datei, könnten die Ränge sonst
+    verschiedene Listen und damit verschiedene Fenster sehen.
+    """
+    if env.world_size == 1:
+        return state.training_files(data)
+    payload: list[Any] = [None]
+    if env.rank == 0:
+        try:
+            state.training_files(data)
+            payload[0] = state.file_groups
+        except ValueError as error:
+            payload[0] = str(error)
+    dist.broadcast_object_list(payload, src=0)
+    if isinstance(payload[0], str):
+        raise ValueError(payload[0])
+    state.file_groups = payload[0]
+    return [data / name for group in state.file_groups for name in group]
 
 
 def make_optimizer(model: nn.Module, s: PretrainSettings) -> torch.optim.AdamW:
@@ -398,20 +421,26 @@ def save_state(
         "git_commit": git_commit(Path(__file__).resolve().parents[2]),
     }
     tmp = path.with_name(path.name + ".tmp")
-    torch.save(
-        {
-            "model_state_dict": model.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "metadata": metadata,
-        },
-        tmp,
-    )
+    with tmp.open("wb") as file:
+        torch.save(
+            {
+                "model_state_dict": model.state_dict(),
+                "optimizer_state_dict": optimizer.state_dict(),
+                "metadata": metadata,
+            },
+            file,
+        )
+        # last.pt ist der einzige Stand: erst auf der Platte, dann umbenennen
+        file.flush()
+        os.fsync(file.fileno())
     os.replace(tmp, path)
 
 
 def _restore(
     path: Path, config: PretrainConfig, args: argparse.Namespace
-) -> tuple[RunState, dict]:
+) -> tuple[RunState, dict, bool]:
+    """Zustand laden oder neu anlegen. Der dritte Wert sagt, ob ``--tokens`` das
+    Budget geändert hat."""
     s = config.train
     saved = None
     checkpoint = {}
@@ -431,8 +460,15 @@ def _restore(
         saved = state.decay_start
     else:
         state = RunState(0, 0, s.tokens, 0, generate_id())
-    if args.tokens is not None:
-        state.tokens = args.tokens
+    tokens: int | None = args.tokens
+    changed = False
+    if tokens is not None and tokens != state.tokens:
+        # Nach Beginn des Abfalls rückte sonst das Ende nach hinten, und die
+        # Lernrate spränge nach oben
+        if saved is not None and saved <= state.step and tokens > state.tokens:
+            raise ValueError("Budget can only be raised before the decay starts")
+        state.tokens = tokens
+        changed = True
     seen = state.windows_seen * config.seq_len
     if state.tokens < seen:
         raise ValueError(f"Budget {state.tokens} below {seen} tokens already seen")
@@ -440,7 +476,7 @@ def _restore(
     if not total:
         raise ValueError("Token budget must cover one full batch")
     state.decay_start = decay_start(total, s.decay_fraction, state.step, saved)
-    return state, checkpoint
+    return state, checkpoint, changed
 
 
 def _stop_check(env: Environment, folder: Path, minutes: int, deadline: float | None):
@@ -473,10 +509,10 @@ def _run(config: PretrainConfig, env: Environment, args: argparse.Namespace) -> 
     path = folder / "last.pt"
     s = config.train
     accum = _accum(s, env)
-    state, checkpoint = _restore(path, config, args)
+    state, checkpoint, budget_changed = _restore(path, config, args)
     start = state.step
     data = env.data_dir / config.tokens_dir
-    files = state.training_files(data)
+    files = shared_training_files(state, data, env)
     windows = TokenWindows(files, config.seq_len)
     if state.tokens > len(windows) * config.seq_len:
         raise ValueError(f"Budget exceeds available data ({len(windows)} windows)")
@@ -503,6 +539,10 @@ def _run(config: PretrainConfig, env: Environment, args: argparse.Namespace) -> 
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
     message = f"Fortgesetzt bei Schritt {start}" if checkpoint else "Neuer Lauf"
     del checkpoint
+    if budget_changed and env.rank == 0:
+        # Das neue Budget gilt auch für die Nachfolger, auch nach einem Absturz
+        # vor der ersten regulären Sicherung
+        save_state(path, model, optimizer, state, config)
     run = None
     if env.rank == 0:
         run = wandb.init(
@@ -540,10 +580,17 @@ def _run(config: PretrainConfig, env: Environment, args: argparse.Namespace) -> 
             log,
             _stop_check(env, folder, s.checkpoint_minutes, args.stop_at),
         )
-        if state.step == start:
+        # Ohne Schritt ist nur die Frist ein Fehler. Budget erreicht oder STOP
+        # vor dem ersten Schritt enden normal, ohne den Stand neu zu schreiben.
+        if state.step == start and reason == "deadline":
+            if env.rank == 0:
+                print(
+                    "Frist vor dem ersten Schritt, kein Schritt gerechnet", flush=True
+                )
             raise SystemExit(1)
         if env.rank == 0:
-            save_state(path, model, optimizer, state, config)
+            if state.step > start:
+                save_state(path, model, optimizer, state, config)
             if reason == "done":
                 (folder / "DONE").touch()
             print(
@@ -556,9 +603,16 @@ def _run(config: PretrainConfig, env: Environment, args: argparse.Namespace) -> 
             )
         if env.world_size > 1:
             dist.barrier()
-    finally:
+    except BaseException as error:
+        # Sonst stünde der Lauf in W&B als erfolgreich da, und der Grund fehlte
+        # unter „Logs“
         if run is not None:
-            run.finish()
+            if not isinstance(error, SystemExit):
+                traceback.print_exc()
+            run.finish(exit_code=1)
+        raise
+    if run is not None:
+        run.finish()
 
 
 def main(argv: list[str] | None = None) -> None:

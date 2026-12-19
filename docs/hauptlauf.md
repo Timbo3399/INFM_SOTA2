@@ -202,7 +202,7 @@ Das ist nötig, wenn absehbar ist, dass die Cluster-Zeit nicht reicht. Ein Grund
      --config configs/hauptlauf.toml --tokens 24_000_000_000
    ```
 
-Das Training verwendet nur vollständige globale Batches. Das neue Budget bleibt ab der nächsten Sicherung gespeichert. Spätere Jobs brauchen `--tokens` nicht mehr.
+Das Training verwendet nur vollständige globale Batches. Das neue Budget steht gleich nach dem Start in `last.pt`. Spätere Jobs brauchen `--tokens` nicht mehr.
 
 ### 2.8 Nach dem Hauptlauf
 

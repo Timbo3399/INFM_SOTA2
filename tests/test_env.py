@@ -1,5 +1,7 @@
 import os
 import tempfile
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from unittest import TestCase, mock
 
@@ -138,3 +140,11 @@ class DistributedTest(TestCase):
             destroy_distributed(env)
 
         self.assertFalse(started)
+
+    def test_process_group_waits_thirty_minutes(self):
+        # Während Rang 0 rund 12 GB last.pt schreibt, warten die anderen Ränge.
+        # Der Standard von 10 Minuten reicht dafür nicht sicher.
+        env = replace(local_env(Path(".")), world_size=2)
+        with mock.patch("infm_sota2.env.dist.init_process_group") as start:
+            init_distributed(env)
+        self.assertEqual(start.call_args.kwargs["timeout"], timedelta(minutes=30))

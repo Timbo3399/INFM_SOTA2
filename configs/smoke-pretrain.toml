@@ -1,5 +1,5 @@
 name = "smoke-pretrain"
-group = "hauptlauf"
+group = "hauptlauf-smoke"
 seed = 1234
 model_class = "GPTModelV3"
 

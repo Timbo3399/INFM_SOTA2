@@ -4,6 +4,7 @@ Alle Hyperparameter kommen vom Aufrufer, es gibt bewusst keine Default-Werte.
 """
 
 import math
+import os
 import statistics
 import time
 from collections.abc import Callable
@@ -241,8 +242,13 @@ def save_checkpoint(path: Path, model: nn.Module, metadata: dict[str, object]) -
 
 
 def load_checkpoint(path: Path, model: nn.Module) -> dict[str, object]:
-    """Lädt die Gewichte in ``model`` (strikt) und gibt die Metadaten zurück."""
-    device = next(model.parameters()).device
-    checkpoint = torch.load(path, map_location=device, weights_only=True)
+    """Lädt die Gewichte in ``model`` (strikt) und gibt die Metadaten zurück.
+
+    Gelesen wird auf der CPU, per Memory-Map: Ein ``last.pt`` aus dem Vortraining
+    hat samt Adam-Zustand rund 12 GB, auf die GPU kommen nur die Gewichte.
+    """
+    checkpoint = torch.load(
+        path, map_location="cpu", weights_only=True, mmap=os.name != "nt"
+    )
     model.load_state_dict(checkpoint["model_state_dict"])
     return checkpoint["metadata"]

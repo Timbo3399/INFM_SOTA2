@@ -19,7 +19,13 @@ cd "$SLURM_SUBMIT_DIR"
 source slurm/common.sh
 
 run_dir=$(python -m infm_sota2 pretrain --print-run-dir "$@")
-if [[ -f "$run_dir/STOP" || -f "$run_dir/DONE" ]]; then
+# Mit einer Zeile im Log, damit man sieht, dass dieser Job nichts gerechnet hat
+if [[ -f "$run_dir/DONE" ]]; then
+  echo "Fertig (Budget erreicht): $run_dir/DONE liegt schon da, nichts zu tun."
+  exit 0
+fi
+if [[ -f "$run_dir/STOP" ]]; then
+  echo "Angehalten (STOP): $run_dir/STOP liegt da, kein Schritt in diesem Job."
   exit 0
 fi
 end=$(squeue -h -j "$SLURM_JOB_ID" -o %e)
