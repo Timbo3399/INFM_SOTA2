@@ -303,6 +303,18 @@ class JobScriptTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_pretrain_refuses_foreign_directory(self):
+        result = run_bash([str(SLURM / "pretrain.sbatch")], self.env, self.foreign)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("kein Klon", result.stderr)
+
+    def test_preparation_refuses_foreign_directory(self):
+        result = run_bash(
+            [str(SLURM / "prepare-tokens.sbatch")], self.env, self.foreign
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("kein Klon", result.stderr)
+
     def test_check_job_refuses_foreign_directory(self):
         result = run_bash([str(SLURM / "check.sbatch")], self.env, self.foreign)
 
@@ -334,3 +346,95 @@ class JobScriptTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Klon", result.stderr)
         self.assertFalse(self.calls.exists(), "srun wurde aufgerufen")
+
+
+@needs_bash
+class PretrainChainTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        (self.base / "pyproject.toml").touch()
+        (self.base / "slurm").mkdir()
+        for name in ("common.sh", "pretrain.sbatch"):
+            shutil.copy(SLURM / name, self.base / "slurm")
+        activate = self.base / ".venv/bin/activate"
+        activate.parent.mkdir(parents=True)
+        activate.touch()
+        self.log = self.base / "calls"
+        self.log.touch()
+        for name, cmd in {
+            "python": 'echo "$RUN_DIR"',
+            "scontrol": "echo node01",
+            "squeue": "if [[ $* == *%e ]]; then echo 2026-12-20T12:00:00; "
+            "else echo 3-00:00:00; fi",
+            "srun": 'echo "srun $*" >> calls; '
+            '[[ $FAKE_SRUN == done ]] && touch DONE; exit "$FAKE_RC"',
+            "sbatch": 'echo "SOTA2_CHAIN_JOB=$SOTA2_CHAIN_JOB sbatch $*" >> calls',
+        }.items():
+            write_executable(self.base / name, "#!/bin/bash\n" + cmd + "\n")
+
+    def job(self, rc=0, **extra):
+        env = dict(
+            os.environ,
+            PATH=str(self.base) + ":" + os.environ["PATH"],
+            TZ="UTC",
+            SLURM_SUBMIT_DIR=str(self.base),
+            RUN_DIR=str(self.base),
+            SLURM_JOB_ID="42",
+            SLURM_NNODES="2",
+            SLURM_JOB_NODELIST="node01",
+            SLURM_GPUS_ON_NODE="4",
+            SLURM_JOB_PARTITION="gpu_h100",
+            SLURM_CPUS_PER_TASK="96",
+            SOTA2_MAIL="",
+            FAKE_RC=str(rc),
+            FAKE_SRUN="",
+            SOTA2_STOP_MINUTES="",
+            SOTA2_CHAIN_JOB="1",
+        )
+        result = run_bash(
+            ["slurm/pretrain.sbatch", "--config", "configs/hauptlauf.toml"],
+            env | extra,
+            self.base,
+        )
+        self.assertEqual(result.returncode, rc, result.stderr)
+        return self.log.read_text()
+
+    def test_successor(self):
+        calls = self.job()
+        self.assertEqual(calls.count(" sbatch --"), 1)
+        for part in [
+            "--dependency=afterany:42",
+            "--partition=gpu_h100",
+            "--nodes=2",
+            "--gres=gpu:4",
+            "--cpus-per-task=96",
+            "--time=3-00:00:00",
+            "--config configs/hauptlauf.toml",
+            "SOTA2_CHAIN_JOB=2",
+            "--resume auto",
+            "--stop-at 1797766800",
+        ]:
+            self.assertIn(part, calls)
+        self.assertNotIn("--mail-user", calls)
+
+    def test_overrides(self):
+        calls = self.job(
+            SOTA2_MAIL="team", SLURM_MEM_PER_NODE="512", SOTA2_STOP_MINUTES="5"
+        )
+        for part in ("--mail-user=team", "--mem=512M", "--stop-at 1797767700"):
+            self.assertIn(part, calls)
+
+    def test_stop(self):
+        (self.base / "STOP").touch()
+        self.assertEqual(self.job(), "")
+
+    def test_done(self):
+        self.assertNotIn("sbatch", self.job(FAKE_SRUN="done"))
+
+    def test_error(self):
+        self.assertNotIn("sbatch", self.job(rc=1))
+
+    def test_limit(self):
+        self.assertNotIn("sbatch", self.job(SOTA2_CHAIN_JOB="5"))
