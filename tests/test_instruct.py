@@ -251,3 +251,86 @@ class InstructSplitsTest(TestCase):
         self.assertEqual(inputs.shape, targets.shape)
         self.assertEqual(inputs.dtype, torch.long)
         self.assertTrue((targets == IGNORE_INDEX).any())
+
+
+class InstructCommandTest(TestCase):
+    def test_mini_and_init(self):
+        from unittest.mock import patch
+
+        from scripts.train_instruct import main
+        from tests.helpers import local_env
+        from tests.test_pretrain import CONFIGS
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch(
+                "scripts.train_instruct.Environment.detect",
+                return_value=local_env(Path(tmp)),
+            ),
+        ):
+            args = [
+                "--config",
+                str(CONFIGS / "smoke-cpu.toml"),
+                "--mini",
+                "--seq-len",
+                "32",
+            ]
+            main([*args, "--check"])
+            with self.assertRaises(FileNotFoundError):
+                main([*args, "--check", "--init", str(Path(tmp) / "missing.pt")])
+
+    def test_pretrain_weights_reach_fit(self):
+        from unittest.mock import patch
+
+        from infm_sota2.model import GPTModelV3
+        from infm_sota2.pretrain import (
+            RunState,
+            load_pretrain_config,
+            make_optimizer,
+            save_state,
+        )
+        from scripts.train_instruct import main
+        from tests.helpers import local_env
+        from tests.test_pretrain import CONFIGS, fixture
+
+        class ReachedFit(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = load_pretrain_config(fixture(base))
+            model = GPTModelV3(cfg.model)
+            path = base / "last.pt"
+            save_state(
+                path,
+                model,
+                make_optimizer(model, cfg.train),
+                RunState(0, 0, 640, 8, "test"),
+                cfg,
+            )
+            text = (CONFIGS / "instruct-hauptlauf.toml").read_text(encoding="utf-8")
+            config = base / "instruct.toml"
+            config.write_text(
+                text.split("[model]")[0]
+                .replace("2048", "8")
+                .replace("report = true", "report = false")
+                + "[model]\n"
+                + "".join(f"{k}={v}\n" for k, v in cfg.model.items())
+                + "[train]"
+                + text.split("[train]")[1],
+                encoding="utf-8",
+            )
+            with (
+                patch(
+                    "scripts.train_instruct.Environment.detect",
+                    return_value=local_env(base),
+                ),
+                patch("infm_sota2.train.fit", side_effect=ReachedFit) as fit,
+                patch("scripts.train_instruct.InstructSplits.from_path") as splits,
+                self.assertRaises(ReachedFit),
+            ):
+                splits.return_value.datasets = {}
+                main(["--config", str(config), "--mini", "--init", str(path)])
+            torch.testing.assert_close(
+                fit.call_args.args[1].state_dict(), model.state_dict()
+            )

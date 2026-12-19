@@ -135,7 +135,11 @@ def train(
         val_losses.append((step, val_loss))
         log(
             {
-                "train/loss": running_loss / running_steps,
+                **(
+                    {"train/loss": running_loss / running_steps}
+                    if running_steps
+                    else {}
+                ),
                 "val/loss": val_loss,
                 "epoch": epoch_progress,
                 "tokens_seen": tokens_seen,
@@ -209,10 +213,14 @@ def train(
             running_steps += 1
             if step % eval_every == 0:
                 check_validation(epoch + (batch_index + 1) / steps_per_epoch)
-            elif log_every and step % log_every == 0:
+            elif (
+                log_every
+                and step % log_every == 0
+                and batch_index + 1 < steps_per_epoch
+            ):
                 # Prüfschritte loggen schon, sonst gäbe es den Zug-Loss zweimal.
                 log_train(epoch + (batch_index + 1) / steps_per_epoch)
-        if running_steps > 0:
+        if step % eval_every != 0:
             check_validation(epoch + 1.0)
 
     measured = interval_rates[1:]  # ohne das erste Intervall mit dem Kompilieren

@@ -1,0 +1,44 @@
+name = "instruct-hauptlauf"
+group = "hauptlauf"
+seed = 1234
+model_class = "GPTModelV3"
+
+evaluate_pretrained = false
+save_checkpoint = true
+report = true
+
+[data]
+instruct_files = "smoltalk/data/all"
+train_ratio = 0.9
+val_ratio = 0.05
+seq_len = 2048
+
+[model]
+vocab_size = 50257
+context_length = 2048
+emb_dim = 1536
+n_layers = 36
+n_heads = 12
+n_kv_heads = 4
+head_dim = 128
+ffn_dim = 4096
+rope_theta = 10000.0
+
+[train]
+batch_size = 32
+learning_rate = 2e-5
+epochs = 1
+weight_decay = 0.1
+grad_clip = 1.0
+eval_every = 500
+log_every = 50
+precision = "bf16-mixed"
+compile_backend = "inductor"
+fused_adamw = true
+
+[generation]
+prompt = "### User:\nExplain what a token is.\n\n### Assistant:\n"
+samples = 3
+max_new_tokens = 40
+temperature = 0.8
+top_k = 40

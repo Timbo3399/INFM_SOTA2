@@ -96,6 +96,16 @@ class TrainTest(TestCase):
         }
         return train(model, **{**args, **kwargs})
 
+    def test_final_validation_after_log_step(self):
+        result = self.run_train(
+            tiny_model(seed=123),
+            train_loader=pattern_loader(40, 4),
+            eval_every=4,
+            log_every=5,
+        )
+        self.assertEqual(result.val_losses[-1][0], 10)
+        self.assertEqual([step for _, step in self.logs].count(10), 1)
+
     def test_training_lowers_validation_loss(self):
         model = tiny_model(seed=123)
         before = evaluate(model, pattern_loader(4, 4), CPU)
