@@ -1,0 +1,271 @@
+# Hauptlauf auf dem bwUniCluster
+
+Diese Anleitung führt durch den Hauptlauf aus Woche 10: Workspace einrichten, Lauf starten, Lauf beobachten. Warum alles so gebaut ist, steht im [Entwurf](plans/2026-12-19-hauptlauf-design.md).
+
+> Entwurf: `prepare-tokens`, `pretrain`, `slurm/pretrain.sbatch`, `slurm/prepare-tokens.sbatch` und die Configs `hauptlauf.toml`, `smoke-pretrain.toml` und `instruct-hauptlauf.toml` entstehen erst mit der Umsetzung.
+
+Grundregel für die Gruppe: Wer zuerst kann, macht den nächsten Schritt. Vor dem Starten oder Anhalten des Hauptlaufs sagt man kurz in der Gruppe Bescheid. Es darf immer nur eine Kette laufen.
+
+## 0. Einmal pro Person: Konto, Login, Klon
+
+1. In bwIDM (<https://login.bwidm.de>) den Dienst bwUniCluster 3.0 registrieren, die Zwei-Faktor-Anmeldung mit einer OTP-App einrichten und ein Service-Passwort setzen. Das geht wie bei DACHS, siehe [dachs.md](dachs.md).
+2. Außerhalb der Hochschule das VPN der HS Offenburg verbinden, ohne Split-Tunneling. Der Cluster nimmt nur Verbindungen aus dem BelWü-Netz an.
+3. Einloggen:
+
+   ```bash
+   ssh of_<HSO-Kürzel>@uc3.scc.kit.edu
+   ```
+
+   Beim ersten Mal nur `yes` eingeben, wenn der Fingerabdruck genau so aussieht:
+
+   ```text
+   ED25519 key fingerprint is SHA256:5mZYEpKigwK5ibBMHRrh3WIkOtCqomJW6H7OMbPk3ec
+   ```
+
+   Danach fragt der Server nach dem OTP-Code und dann nach dem Service-Passwort. Klappt der Benutzername nicht, steht das richtige Präfix im [Wiki](https://wiki.bwhpc.de/e/BwUniCluster3.0/Login).
+4. Repo klonen und einrichten:
+
+   ```bash
+   git clone https://github.com/Timbo3399/INFM_SOTA2.git
+   cd INFM_SOTA2
+   bash slurm/setup.sh
+   ```
+
+5. Bei W&B anmelden, mit dem API-Key von <https://wandb.ai/authorize>:
+
+   ```bash
+   .venv/bin/wandb login --verify
+   ```
+
+6. Den Prüf-Job abschicken. Er zeigt, ob die Rechenknoten ins Internet kommen:
+
+   ```bash
+   sbatch --partition=gpu_h100 slurm/check.sbatch
+   ```
+
+   Das Ergebnis steht in `logs/sota2-check-<Job-ID>.out`. Steht dort in der Zeile `internet` ein `api.wandb.ai nein`, kommen die Rechenknoten nicht ins Internet. Dann kommt `export WANDB_MODE=offline` in die `~/.bashrc`, und es gilt der Offline-Fall in Abschnitt 3.
+
+## 1. Workspace einrichten
+
+Das macht eine Person, die zuerst kann, einmal für alle. Nur diese Person kann den Workspace später verlängern.
+
+1. Workspace für 60 Tage anlegen und den Pfad merken:
+
+   ```bash
+   ws_allocate sota2 60
+   WS=$(ws_find sota2)
+   echo "$WS"
+   ```
+
+2. Die Ordner für Daten und Checkpoints anlegen:
+
+   ```bash
+   mkdir -p "$WS/data" "$WS/checkpoints"
+   ```
+
+3. Allen Lese- und Schreibrechte geben, einmal pro Person aus der Gruppe, **auch für dich selbst**:
+
+   ```bash
+   setfacl -R -m u:of_<Kürzel>:rwX,d:u:of_<Kürzel>:rwX "$WS"
+   ```
+
+   Das `d:` sorgt dafür, dass die Rechte auch für alle Dateien gelten, die später dazukommen. Der Eintrag für dich selbst ist nötig, weil Dateien, die andere anlegen, ihnen gehören. Ohne ihn könntest du zum Beispiel ihr `last.pt` nicht überschreiben.
+4. Prüfen: `getfacl "$WS"` zeigt für jede Person eine Zeile `user:of_<Kürzel>:rwx` und eine Zeile `default:user:of_<Kürzel>:rwx`.
+5. Den Pfad aus Schritt 1 in die Gruppe schicken.
+
+Danach macht **jede Person**, auch die mit dem Workspace:
+
+6. Diese drei Zeilen ans Ende der `~/.bashrc` schreiben, mit dem Pfad aus der Gruppe und der eigenen Mail-Adresse:
+
+   ```bash
+   export SOTA2_DATA_DIR=<Pfad>/data
+   export SOTA2_CHECKPOINT_DIR=<Pfad>/checkpoints
+   export SOTA2_MAIL=<eigene Mail-Adresse>
+   ```
+
+   Danach `source ~/.bashrc`.
+7. Prüfen, ob Schreiben klappt:
+
+   ```bash
+   touch "$SOTA2_CHECKPOINT_DIR/test-$USER" && rm "$SOTA2_CHECKPOINT_DIR/test-$USER" && echo ok
+   ```
+
+   Kommt `Permission denied`, wiederholt die Person mit dem Workspace Schritt 3 für dich.
+
+**Verlängern:** Ab 7 Tagen vor dem Ablauf kommt jeden Tag eine Mail. Dann verlängert die Person mit dem Workspace um weitere 60 Tage, das geht dreimal:
+
+```bash
+ws_extend sota2 60
+```
+
+**Aus Versehen abgelaufen:** Ein abgelaufener Workspace bleibt 30 Tage erhalten. `ws_restore -l` zeigt ihn, das [Wiki](https://wiki.bwhpc.de/e/Workspace) erklärt das Zurückholen.
+
+## 2. Hauptlauf starten
+
+Wer startet, sagt vorher in der Gruppe Bescheid. Alle Befehle laufen im eigenen Klon.
+
+### 2.1 Code aktualisieren
+
+```bash
+cd ~/INFM_SOTA2
+git pull
+bash slurm/setup.sh
+```
+
+### 2.2 Daten laden
+
+Das passiert einmal für alle, auf dem Login-Knoten. Die 60 Trainingsdateien sind 129 GB groß, dazu kommt eine Datei für die Validierung:
+
+```bash
+.venv/bin/hf download HuggingFaceFW/fineweb-edu --repo-type dataset \
+  --include "sample/100BT/00[0-5]_*.parquet" --local-dir "$SOTA2_DATA_DIR/fineweb-edu"
+.venv/bin/hf download HuggingFaceFW/fineweb-edu --repo-type dataset \
+  --include "sample/100BT/013_00009.parquet" --local-dir "$SOTA2_DATA_DIR/fineweb-edu"
+```
+
+Bricht die Verbindung ab, denselben Befehl noch einmal ausführen. Fertige Dateien werden übersprungen. Prüfen: `ls "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT" | wc -l` zeigt `61`.
+
+### 2.3 Tokenisieren
+
+Auch das passiert einmal für alle, als CPU-Job, geschätzt in 1 bis 2 Stunden:
+
+```bash
+sbatch slurm/prepare-tokens.sbatch \
+  --train "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT/00[0-5]_*.parquet" \
+  --val "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT/013_00009.parquet" \
+  --out "$SOTA2_DATA_DIR/tokens/fineweb-edu"
+```
+
+- `squeue -u $USER` zeigt den Job, `logs/sota2-prepare-<Job-ID>.out` den Fortschritt.
+- Fertig ist es, wenn `ls "$SOTA2_DATA_DIR/tokens/fineweb-edu"` 61 Dateien mit der Endung `.bin` zeigt, darunter `val.bin`. `du -sh "$SOTA2_DATA_DIR/tokens/fineweb-edu"` gibt rund 90 GB an.
+- Bricht der Job ab, schickt man ihn einfach noch einmal ab. Fertige Dateien werden übersprungen.
+
+### 2.4 Kette testen
+
+Ein Mini-Lauf aus zwei Jobs von je 15 Minuten prüft, ob die Kette pausiert und von selbst weitermacht:
+
+```bash
+SOTA2_STOP_MINUTES=5 sbatch --nodes=1 --gres=gpu:1 --cpus-per-task=24 --time=00:15:00 \
+  --mail-user="$SOTA2_MAIL" slurm/pretrain.sbatch --config configs/smoke-pretrain.toml
+```
+
+1. Job 1 läuft rund 10 Minuten. Dann steht im Log `Pausiert (Frist)`.
+2. `squeue -u $USER` zeigt danach Job 2, erst wartend, dann laufend.
+3. Im Log von Job 2 steht `Fortgesetzt bei Schritt …`.
+4. Job 2 endet mit `Fertig (Budget erreicht)`. Im Ordner `"$SOTA2_CHECKPOINT_DIR/smoke-pretrain"` liegt die Datei `DONE`.
+5. Aufräumen: `rm -r "$SOTA2_CHECKPOINT_DIR/smoke-pretrain"`.
+
+Kommt kein Job 2, darf ein Job auf dem Cluster keinen anderen abschicken. Dann geht der Hauptlauf trotzdem: Nach jedem 72-Stunden-Job schickt jemand denselben `sbatch`-Befehl noch einmal ab.
+
+### 2.5 Hauptlauf abschicken
+
+```bash
+sbatch --nodes=2 --mail-user="$SOTA2_MAIL" slurm/pretrain.sbatch --config configs/hauptlauf.toml
+```
+
+1. `squeue -u $USER` zeigt den Job, erst mit `PD` (wartet), dann mit `R` (läuft). `squeue --start -j <Job-ID>` schätzt, wann er startet.
+2. Im Log `logs/sota2-pretrain-<Job-ID>.out` stehen ganz oben die GPUs, die Accumulation, das Budget und der Link zum W&B-Run. Ansehen mit `tail -n 30 logs/sota2-pretrain-<Job-ID>.out`.
+3. In der ersten Stunde W&B prüfen, wie in Abschnitt 3 beschrieben.
+4. Bricht der Job in den ersten Minuten mit `OutOfMemoryError` ab, denselben Befehl mit `--micro-batch-size 4` am Ende noch einmal abschicken.
+
+Ab jetzt läuft die Kette allein. Geschätzt braucht der Lauf mit 2 Knoten rund 28 Stunden, also wahrscheinlich nur einen Job. Dauert es länger als 72 Stunden, startet der nächste Job von selbst und macht beim letzten Stand weiter.
+
+**Ausweichen auf DACHS**, nur wenn der bwUniCluster länger nicht geht: DACHS sieht den Workspace des bwUniClusters nicht. Daten und `last.pt` müssen dort erst in einen eigenen Workspace kopiert oder neu erzeugt werden. DACHS hat keine CPU-Partition, das Tokenisieren läuft dann mit `--partition=gpu1 --gres=gpu:1 --cpus-per-task=16 --mem=64G`. Der Lauf selbst, mit 8 Knoten zu je einer L40S:
+
+```bash
+sbatch --partition=gpu1 --nodes=8 --gres=gpu:1 --cpus-per-task=16 --mem=64G --mail-user="$SOTA2_MAIL" \
+  slurm/pretrain.sbatch --config configs/hauptlauf.toml --micro-batch-size 4
+```
+
+### 2.6 Anhalten und fortsetzen
+
+Jede Person aus der Gruppe kann das, nicht nur die Person, die gestartet hat.
+
+- **Anhalten:** `touch "$SOTA2_CHECKPOINT_DIR/hauptlauf/STOP"`. Der Job sichert nach dem laufenden Schritt und endet. Es kommt kein Nachfolger. Fertig ist das, wenn in W&B unter „Logs“ `Angehalten (STOP)` steht. Das sieht man auch, wenn man den Job nicht selbst gestartet hat.
+- **Fortsetzen:** zuerst `rm "$SOTA2_CHECKPOINT_DIR/hauptlauf/STOP"`, dann den Befehl aus 2.5 abschicken. Der Lauf macht beim letzten Stand weiter, im selben W&B-Run.
+
+### 2.7 Früher beenden
+
+Das ist nötig, wenn absehbar ist, dass die Cluster-Zeit nicht reicht. Ein Grund wäre eine Restzeit im Log, die länger ist als die Zeit, die wir noch haben. Der Lauf bekommt dann ein kleineres Budget und beginnt sofort mit dem Abfall der Lernrate.
+
+1. Anhalten wie in 2.6 und warten, bis `Angehalten (STOP)` dasteht.
+2. In W&B oder im Log nachsehen, wie viele Tokens schon gesehen sind (`tokens_seen`).
+3. Das neue Budget ist mindestens diese Zahl mal 1,2. Bei 20 Mrd. gesehenen Tokens sind das 24 Mrd., der Abfall dauert dann rund 4 Mrd. Tokens. Bleibt mehr Zeit, darf das Budget größer sein. Wie viele Tokens pro Stunde gehen, ist `throughput/tokens_per_second` mal 3600, mit 2 Knoten geschätzt rund 1,4 Mrd.
+4. `STOP` löschen und so abschicken:
+
+   ```bash
+   sbatch --nodes=2 --mail-user="$SOTA2_MAIL" slurm/pretrain.sbatch \
+     --config configs/hauptlauf.toml --tokens 24_000_000_000
+   ```
+
+Das neue Budget bleibt gespeichert. Spätere Jobs brauchen `--tokens` nicht mehr.
+
+### 2.8 Nach dem Hauptlauf
+
+1. In `"$SOTA2_CHECKPOINT_DIR/hauptlauf"` liegt die Datei `DONE`.
+2. **Sichern:** Auf dem eigenen Rechner einmal den letzten Stand holen, rund 12 GB:
+
+   ```bash
+   scp of_<HSO-Kürzel>@uc3.scc.kit.edu:<Pfad>/checkpoints/hauptlauf/last.pt .
+   ```
+
+3. **Instruct-Tuning:** SmolTalk einmal auf dem Login-Knoten laden, dann abschicken:
+
+   ```bash
+   .venv/bin/hf download HuggingFaceTB/smoltalk --repo-type dataset \
+     --include "data/all/*" --local-dir "$SOTA2_DATA_DIR/smoltalk"
+
+   sbatch --partition=gpu_h100 --gres=gpu:4 --mem=200G --time=12:00:00 slurm/train_instruct.sbatch \
+     --config configs/instruct-hauptlauf.toml --init "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"
+   ```
+
+   Das Skript ist auf DACHS mit 64 GB Speicher eingestellt. Für SmolTalk auf 4 GPUs reicht das wahrscheinlich nicht, deshalb `--mem=200G`.
+
+4. Das Ergebnis des Instruct-Tunings genauso per `scp` sichern.
+
+## 3. W&B beobachten und reagieren
+
+Der Run liegt im Projekt [`SOTA_2`](https://wandb.ai/hochschule-offenburg/SOTA_2), Gruppe `hauptlauf`. Unter „Logs“ steht dort auch die Ausgabe des Jobs. So sehen alle, was passiert, nicht nur die Person, die gestartet hat.
+
+**Wie oft:** zweimal am Tag reicht, morgens und abends, je fünf Minuten. Bei einem Absturz kommt eine Mail an die Person, die abgeschickt hat. `squeue` bitte nicht in einer Schleife oder mit `watch` aufrufen, das verbietet der Cluster.
+
+**Ohne Internet auf den Rechenknoten** (`WANDB_MODE=offline`): W&B zeigt erst nach dem Job etwas. Bis dahin steht alles Wichtige im Log, und das liegt im Klon der Person, die abgeschickt hat. Sie schaut zweimal am Tag hinein und schreibt den Stand in die Gruppe. Nach dem Job lädt sie die Daten hoch, auf dem Login-Knoten in ihrem Klon:
+
+```bash
+WANDB_MODE=online .venv/bin/wandb sync wandb/offline-run-*
+```
+
+### So sieht es normal aus
+
+| Kurve | normal |
+|---|---|
+| `train/loss` | beginnt bei rund 10,8, fällt in den ersten paar hundert Schritten steil, dann langsam weiter. Kleine Zacken, die nach einigen hundert Schritten wieder weg sind, sind normal. |
+| `val/loss` | liegt nah am Zug-Loss und fällt mit ihm. Jeder Text kommt nur einmal vor, deshalb laufen beide nicht auseinander. |
+| `train/lr` | steigt in den ersten 2000 Schritten auf 3e-4, bleibt dann gleich und fällt in den letzten 20 % der Schritte gerade auf 3e-5 |
+| `train/grad_norm` | meist unter 1, einzelne Spitzen sind normal |
+| `throughput/tokens_per_second` | eine flache Linie; der Wert aus der ersten Stunde ist der Vergleich |
+| Restzeit im Log (`noch ca. … h`) | wird stetig kleiner |
+
+Im Abfall am Ende fällt der Loss noch einmal deutlich. Das ist gewollt.
+
+### Was tun, wenn …
+
+Die Zahlen hier sind Faustregeln.
+
+| Was du siehst | Was es heißt | Was du tust |
+|---|---|---|
+| Mail „FAILED“ oder der Job ist weg, ohne dass `DONE` oder `STOP` da ist | Der Job ist abgestürzt | Das Ende des Logs ansehen: `tail -n 50 logs/sota2-pretrain-<Job-ID>.out`. Was du dann tust, steht in den nächsten Zeilen. |
+| Im Log `OutOfMemoryError` | zu wenig GPU-Speicher | mit `--micro-batch-size 4` neu abschicken (2.5) |
+| Im Log `Loss is nan` | das Training ist numerisch entgleist | einmal neu abschicken, der Lauf macht beim letzten Stand vor dem Fehler weiter. Kommt es an ähnlicher Stelle wieder: nicht weiter probieren, in der Gruppe melden. |
+| Im Log ein Fehler mit `NCCL`, ein Knoten-Fehler oder ein Timeout | Problem mit Hardware oder Netz | einfach neu abschicken (2.5) |
+| Im Log ein anderer Fehler | unklar | nicht blind neu abschicken, in der Gruppe melden |
+| `train/loss` springt um mehr als 0,5 hoch und kommt nach 1000 Schritten nicht zurück | das Training ist instabil | anhalten (2.6) und in der Gruppe melden |
+| `train/grad_norm` steigt über Stunden stetig an | oft der Vorbote eines Loss-Sprungs | beobachten, beim nächsten Blick in der Gruppe ansprechen |
+| `val/loss` steigt, während `train/loss` fällt | sollte bei einem Durchgang nie passieren, eher ein Fehler in den Daten | anhalten (2.6) und in der Gruppe melden |
+| Tokens/s mehr als 20 % unter dem Wert der ersten Stunde, länger als eine Stunde | ein langsamer Knoten oder ein überlastetes Dateisystem | anhalten und fortsetzen (2.6), dann bekommt der Job oft andere Knoten |
+| Seit über einer Stunde kein neuer Punkt in W&B (offline: seit über zwei Stunden keine neue Zeile im Log), aber `squeue` zeigt den Job als `R` | der Job hängt | `scancel <Job-ID>`, dann neu abschicken (2.5). Verloren sind höchstens 30 Minuten. |
+| Der Job wartet länger als einen Tag (`PD`) | der Cluster ist voll | in der Gruppe besprechen. Mit `scancel <Job-ID>` und `--nodes=1` statt `--nodes=2` startet er eher, braucht dann aber doppelt so lange. |
+| Mail, dass der Workspace in 7 Tagen abläuft | Workspace läuft ab | die Person mit dem Workspace verlängert (Abschnitt 1) |
+| Die Restzeit im Log ist länger als die Zeit, die wir noch haben | das Budget passt nicht | früher beenden (2.7) |
+
+Nach einem Absturz macht ein neu abgeschickter Job immer beim letzten Stand weiter, der höchstens 30 Minuten alt ist. Neu abschicken schadet also nie, wenn kein anderer Job an dem Lauf rechnet.
