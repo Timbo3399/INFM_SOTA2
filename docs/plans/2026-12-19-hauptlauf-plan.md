@@ -80,6 +80,13 @@ def test_rope_score_depends_only_on_distance(self):
         return (qm * kn).sum()
     torch.testing.assert_close(score(2, 5), score(20, 23))
 
+def test_rope_rotates_by_expected_angle(self):
+    # Der Abstandstest gilt auch ganz ohne Drehung, deshalb hier der Winkel selbst
+    cos, sin = rope_tables(head_dim=2, context_length=8, theta=10000.0)
+    x = torch.tensor([1.0, 0.0]).view(1, 1, 1, 2)
+    rotated = apply_rope(x, cos[3:4], sin[3:4])
+    torch.testing.assert_close(rotated.flatten(), torch.tensor([math.cos(3), math.sin(3)]))
+
 def test_gqa_matches_repeated_kv(self):
     # Attention eines Blocks gegen eine Referenz: K und V per repeat_interleave
     # auf n_heads erweitert, Softmax(QK^T/sqrt(d) + Kausalmaske) V von Hand.
@@ -404,10 +411,10 @@ def test_smaller_budget_starts_decay_now(self):
     self.assertEqual(decay_start(1000, 0.2, step=900, saved=800 + 500), 900)  # gespeicherter Beginn lag noch vor uns
 
 def test_started_decay_stays_fixed(self):
-    self.assertEqual(decay_start(5000, 0.2, step=900, saved=800), 800)
+    self.assertEqual(decay_start(950, 0.2, step=900, saved=800), 800)  # kleineres Budget nach Beginn
 ```
 
-`decay_start` hält sich an diese Regel: Ist `saved` gesetzt und `saved <= step`, hat der Abfall schon begonnen, und `saved` gilt. Sonst gilt `max(round(total · (1 - decay_fraction)), step)`.
+`decay_start` hält sich an diese Regel: Ist `saved` gesetzt und `saved <= step`, hat der Abfall schon begonnen, und `saved` gilt. Sonst gilt `max(round(total · (1 - decay_fraction)), step)`. Ein höheres Budget nach Beginn des Abfalls lehnt erst `main` in Task 7 ab.
 
 Dazu kommt `test_every_config_file_loads` in `tests/test_config.py`. Er lädt Dateien mit `tokens` in `[train]` jetzt mit `load_pretrain_config`.
 
@@ -464,10 +471,14 @@ git commit -m "feat: Pretrain-Config und WSD-Lernrate"
 
 ```python
 def test_accumulation_matches_one_big_micro_batch(self):
-    # micro_batch_size 2 und 8 bei batch_size 8: gleiche Gewichte nach 3 Schritten
-    a = run_steps(self.tmp, micro_batch_size=2, steps=3)
-    b = run_steps(self.tmp, micro_batch_size=8, steps=3)
-    for key in a: torch.testing.assert_close(a[key], b[key], rtol=1e-4, atol=1e-5)
+    # micro_batch_size 2 und 8 bei batch_size 8: gleicher Loss und gleiche Gradientennorm
+    # vor dem Clipping. Gleiche Gewichte reichen nicht: AdamW gleicht einen konstanten
+    # Faktor aus, ein fehlendes / accum fiele dort nicht auf.
+    a = run_steps(self.tmp, micro_batch_size=2, steps=3, log_every=1, return_log=True)
+    b = run_steps(self.tmp, micro_batch_size=8, steps=3, log_every=1, return_log=True)
+    for step in (1, 2, 3):
+        for key in ("train/loss", "train/grad_norm"):
+            self.assertAlmostEqual(a[step][key], b[step][key], places=5)
 
 def test_batch_size_must_split_evenly(self):
     with self.assertRaisesRegex(ValueError, r"batch_size 8 .* micro_batch_size 3 .* 1 GPU"):
@@ -564,9 +575,15 @@ def test_deadline_saves_and_exits_zero(self):
     # infm_sota2.pretrain.time.time per unittest.mock.patch: erst vor, dann nach --stop-at
     -> nach 2 Schritten "Pausiert (Frist)", last.pt hat step 2, Exit ohne Fehler
 
-def test_no_step_exits_one(self):
+def test_deadline_before_first_step_exits_one(self):
     with self.assertRaises(SystemExit) as raised: main([..., "--stop-at", str(int(time.time()) - 60)])
     self.assertEqual(raised.exception.code, 1)
+
+def test_stop_before_first_step_exits_zero(self):
+    STOP vor dem Start anlegen -> kein Schritt, main endet ohne Fehler, Log "Angehalten (STOP)", kein DONE
+
+def test_budget_reached_at_start_writes_done(self):
+    last.pt nach 3 Schritten, Fortsetzen mit --tokens 3 * TOKENS_PER_STEP -> kein Schritt, DONE, Log "Fertig (Budget erreicht)", Exit ohne Fehler
 
 def test_done_file_at_budget(self): DONE existiert, Log "Fertig (Budget erreicht)"
 def test_start_with_done_does_nothing(self): vorhandenes DONE -> main kehrt sofort zurück, last.pt unverändert
@@ -577,6 +594,9 @@ def test_changed_config_is_refused(self):
 
 def test_resume_without_tokens_keeps_saved_budget(self): ...
 def test_smaller_tokens_start_decay_now(self): metadata.decay_start == step beim Fortsetzen
+def test_higher_tokens_after_decay_started_is_refused(self):
+    # last.pt mit decay_start <= step, Fortsetzen mit --tokens über dem gespeicherten Budget
+    with self.assertRaisesRegex(ValueError, "decay"): ...; last.pt unverändert (mtime)
 def test_tokens_below_seen_is_refused(self):  # Review Focus 1
     with self.assertRaisesRegex(ValueError, "already seen"): ...; last.pt unverändert (mtime)
 def test_fresh_start_refuses_existing_last_pt(self):  # Review Focus 2
@@ -604,7 +624,7 @@ Ablauf:
 4. `last.pt` da ohne `--resume auto`: Fehler.
 5. Zustand laden oder neu anlegen:
    - neu: `tokens` aus der Config oder `--tokens`, eine neue `wandb.util.generate_id()`
-   - fortgesetzt: zuerst `config_differences` prüfen, dann den Zustand übernehmen. `--tokens` ersetzt das Budget. Ist es kleiner als die gesehenen Tokens, kommt ein Fehler.
+   - fortgesetzt: zuerst `config_differences` prüfen, dann den Zustand übernehmen. `--tokens` ersetzt das Budget. Ist es kleiner als die gesehenen Tokens, kommt ein Fehler. Hat der Abfall schon begonnen (`decay_start <= step`, wie in Task 5) und ist es größer als das gespeicherte Budget, kommt ebenfalls ein Fehler.
 6. Daten und Budget prüfen.
 7. Den Abfall neu berechnen.
 8. Modell bauen: Gewichte laden, dann DDP, dann `torch.compile`, dann den Optimizer bauen und seinen Zustand laden.
@@ -612,7 +632,7 @@ Ablauf:
 10. Die Startzeile ausgeben.
 11. `train_steps` laufen lassen. `should_stop` prüft auf Rang 0 vor jedem Schritt `--stop-at`, die Datei `STOP` und den Abstand zur letzten Sicherung. Mit DDP schickt es das Ergebnis per `dist.broadcast` eines Tensors an alle Ränge.
 12. Je nach Grund sichern, bei `"done"` die Datei `DONE` schreiben und die Endzeile ausgeben.
-13. Wurde in diesem Job kein Schritt gerechnet, endet `main` mit `SystemExit(1)`.
+13. Kam die Frist vor dem ersten Schritt, endet `main` mit `SystemExit(1)`. Ohne Schritt, aber ohne Fehler enden zwei Fälle: Ist das Budget beim Start schon erreicht, gibt `train_steps` sofort `"done"` zurück, `DONE` entsteht. Liegt `STOP` vor dem ersten Schritt da, kommt `Angehalten (STOP)`.
 
 - [ ] **Step 4: Run the tests and check that they pass**
 
@@ -656,7 +676,8 @@ def test_pause_submits_successor_with_same_resources(self):
     self.assertIn("SOTA2_CHAIN_JOB=2", call)
 
 def test_done_submits_nothing(self): FAKE_SRUN=done -> keine sbatch-Zeile, Exit 0
-def test_stop_file_at_start_runs_nothing(self): STOP im RUN_DIR -> weder srun noch sbatch, Exit 0
+def test_stop_file_at_start_runs_nothing(self): STOP im RUN_DIR -> weder srun noch sbatch, "Angehalten (STOP)" im stdout, Exit 0
+def test_done_file_at_start_runs_nothing(self): DONE im RUN_DIR -> weder srun noch sbatch, "Fertig (Budget erreicht)" im stdout, Exit 0
 def test_failure_submits_nothing(self): FAKE_RC=1 -> keine sbatch-Zeile, Exit != 0
 def test_fifth_job_submits_nothing(self): SOTA2_CHAIN_JOB=5 -> keine sbatch-Zeile, Meldung im stdout
 def test_stop_at_default_and_override(self):
@@ -678,7 +699,7 @@ Expected: FAIL, weil `slurm/pretrain.sbatch` fehlt
 - **Lauf:**
   - Im Klon prüfen, `cd "$SLURM_SUBMIT_DIR"`, `source slurm/common.sh`.
   - `run_dir=$(python -m infm_sota2 pretrain --print-run-dir "$@")`.
-  - `DONE` oder `STOP` da: `exit 0`.
+  - `DONE` da: `Fertig (Budget erreicht)` ausgeben, `exit 0`. `STOP` da: `Angehalten (STOP)` ausgeben, `exit 0`.
   - Ende und Zeitlimit holen: `end=$(squeue -h -j "$SLURM_JOB_ID" -o %e)` und `limit=$(squeue -h -j "$SLURM_JOB_ID" -o %l)`.
   - `stop_at=$(( $(date -d "$end" +%s) - ${SOTA2_STOP_MINUTES:-20} * 60 ))`.
   - Starten mit `srun --kill-on-bad-exit=1 torchrun ...`, die Optionen wie in `train_instruct.sbatch`, dann `-m infm_sota2 pretrain --resume auto --stop-at "$stop_at" "$@" || rc=$?`.

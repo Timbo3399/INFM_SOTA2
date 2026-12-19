@@ -179,16 +179,20 @@ sbatch --partition=gpu1 --nodes=8 --gres=gpu:1 --cpus-per-task=16 --mem=64G --ma
 
 ### 2.6 Anhalten und fortsetzen
 
-Jede Person aus der Gruppe kann das, nicht nur die Person, die gestartet hat.
+Jede Person aus der Gruppe kann das, nicht nur die Person, die gestartet hat. Einen Job löschen (`scancel`) kann allerdings nur die Person, die ihn abgeschickt hat.
 
-- **Anhalten:** `touch "$SOTA2_CHECKPOINT_DIR/hauptlauf/STOP"`. Der Job sichert nach dem laufenden Schritt und endet. Es kommt kein Nachfolger. Fertig ist das, wenn in W&B unter „Logs“ `Angehalten (STOP)` steht. Das sieht man auch, wenn man den Job nicht selbst gestartet hat.
-- **Fortsetzen:** zuerst `rm "$SOTA2_CHECKPOINT_DIR/hauptlauf/STOP"`, dann den Befehl aus 2.5 abschicken. Der Lauf macht beim letzten Stand weiter, im selben W&B-Run.
+- **Anhalten:** `touch "$SOTA2_CHECKPOINT_DIR/hauptlauf/STOP"`, dann mit `squeue --name=sota2-pretrain` nachsehen, was der Job gerade macht:
+  - **Er läuft (`R`):** Er sichert nach dem laufenden Schritt und endet. Es kommt kein Nachfolger. Warten, bis in W&B unter „Logs“ `Angehalten (STOP)` steht. Das sieht man auch, wenn man den Job nicht selbst gestartet hat.
+  - **Er wartet (`PD`):** Gerade rechnet kein Job, deshalb kommt die Zeile in W&B nicht. `STOP` liegen lassen, bis er gestartet ist und sofort wieder endet. Schneller geht es, wenn die Person, die abgeschickt hat, ihn mit `scancel <Job-ID>` löscht.
+
+  Angehalten ist der Lauf erst, wenn `squeue --name=sota2-pretrain` leer ist.
+- **Fortsetzen:** erst, wenn `squeue --name=sota2-pretrain` leer ist, sonst rechnen zwei Ketten am selben `last.pt`. Dann `rm "$SOTA2_CHECKPOINT_DIR/hauptlauf/STOP"` und den Befehl aus 2.5 abschicken. Der Lauf macht beim letzten Stand weiter, im selben W&B-Run.
 
 ### 2.7 Früher beenden
 
-Das ist nötig, wenn absehbar ist, dass die Cluster-Zeit nicht reicht. Ein Grund wäre eine Restzeit im Log, die länger ist als die Zeit, die wir noch haben. Der Lauf bekommt dann ein kleineres Budget und beginnt sofort mit dem Abfall der Lernrate.
+Das ist nötig, wenn absehbar ist, dass die Cluster-Zeit nicht reicht. Ein Grund wäre eine Restzeit im Log, die länger ist als die Zeit, die wir noch haben. Der Lauf bekommt dann ein kleineres Budget und beginnt sofort mit dem Abfall der Lernrate. Das gilt, solange das neue Budget höchstens das 1,25-Fache der gesehenen Tokens ist. Darüber beginnt der Abfall bei 80 % des neuen Budgets. Hat der Abfall einmal begonnen, lässt sich das Budget nur noch senken, nicht mehr erhöhen.
 
-1. Anhalten wie in 2.6 und warten, bis `Angehalten (STOP)` dasteht.
+1. Anhalten wie in 2.6 und warten, bis `squeue --name=sota2-pretrain` leer ist.
 2. In W&B oder im Log nachsehen, wie viele Tokens schon gesehen sind (`tokens_seen`).
 3. Das neue Budget ist mindestens diese Zahl mal 1,2. Bei 20 Mrd. gesehenen Tokens sind das 24 Mrd., der Abfall dauert dann rund 4 Mrd. Tokens. Bleibt mehr Zeit, darf das Budget größer sein. Wie viele Tokens pro Stunde gehen, ist `throughput/tokens_per_second` mal 3600, mit 2 Knoten geschätzt rund 1,4 Mrd.
 4. `STOP` löschen und so abschicken:
@@ -221,7 +225,11 @@ Das Training verwendet nur vollständige globale Batches. Das neue Budget bleibt
 
    Das Skript ist auf DACHS mit 64 GB Speicher eingestellt. Für SmolTalk auf 4 GPUs reicht das wahrscheinlich nicht, deshalb `--mem=200G`.
 
-4. Das Ergebnis des Instruct-Tunings genauso per `scp` sichern.
+4. **Sichern:** Das Ergebnis des Instruct-Tunings heißt `instruct-hauptlauf-gpus4.pth`. Es liegt direkt in `$SOTA2_CHECKPOINT_DIR`, nicht in `hauptlauf/`. Auf dem eigenen Rechner holen:
+
+   ```bash
+   scp of_<HSO-Kürzel>@uc3.scc.kit.edu:<Pfad>/checkpoints/instruct-hauptlauf-gpus4.pth .
+   ```
 
 ## 3. W&B beobachten und reagieren
 
@@ -242,7 +250,7 @@ WANDB_MODE=online .venv/bin/wandb sync wandb/offline-run-*
 | `train/loss` | beginnt bei rund 10,8, fällt in den ersten paar hundert Schritten steil, dann langsam weiter. Kleine Zacken, die nach einigen hundert Schritten wieder weg sind, sind normal. |
 | `val/loss` | liegt nah am Zug-Loss und fällt mit ihm. Jeder Text kommt nur einmal vor, deshalb laufen beide nicht auseinander. |
 | `train/lr` | steigt in den ersten 2000 Schritten auf 3e-4, bleibt dann gleich und fällt in den letzten 20 % der Schritte gerade auf 3e-5 |
-| `train/grad_norm` | meist unter 1, einzelne Spitzen sind normal |
+| `train/grad_norm` | meist unter 1, einzelne Spitzen sind normal. In den ersten paar hundert Schritten liegt die Norm oft über 1, auch das ist normal. |
 | `throughput/tokens_per_second` | eine flache Linie; der Wert aus der ersten Stunde ist der Vergleich |
 | Restzeit im Log (`noch ca. … h`) | wird stetig kleiner |
 
@@ -256,16 +264,16 @@ Die Zahlen hier sind Faustregeln.
 |---|---|---|
 | Mail „FAILED“ oder der Job ist weg, ohne dass `DONE` oder `STOP` da ist | Der Job ist abgestürzt | Das Ende des Logs ansehen: `tail -n 50 logs/sota2-pretrain-<Job-ID>.out`. Was du dann tust, steht in den nächsten Zeilen. |
 | Im Log `OutOfMemoryError` | zu wenig GPU-Speicher | mit `--micro-batch-size 4` neu abschicken (2.5) |
-| Im Log `Loss is nan` | das Training ist numerisch entgleist | einmal neu abschicken, der Lauf macht beim letzten Stand vor dem Fehler weiter. Kommt es an ähnlicher Stelle wieder: nicht weiter probieren, in der Gruppe melden. |
+| Im Log `Loss is nan` | das Training ist numerisch entgleist | in der Gruppe melden, die Gruppe entscheidet. Ein Neustart macht beim letzten Stand vor dem Fehler weiter und sieht dieselben Daten noch einmal. Der NaN kommt deshalb wahrscheinlich wieder. |
 | Im Log ein Fehler mit `NCCL`, ein Knoten-Fehler oder ein Timeout | Problem mit Hardware oder Netz | einfach neu abschicken (2.5) |
 | Im Log ein anderer Fehler | unklar | nicht blind neu abschicken, in der Gruppe melden |
 | `train/loss` springt um mehr als 0,5 hoch und kommt nach 1000 Schritten nicht zurück | das Training ist instabil | anhalten (2.6) und in der Gruppe melden |
 | `train/grad_norm` steigt über Stunden stetig an | oft der Vorbote eines Loss-Sprungs | beobachten, beim nächsten Blick in der Gruppe ansprechen |
 | `val/loss` steigt, während `train/loss` fällt | sollte bei einem Durchgang nie passieren, eher ein Fehler in den Daten | anhalten (2.6) und in der Gruppe melden |
 | Tokens/s mehr als 20 % unter dem Wert der ersten Stunde, länger als eine Stunde | ein langsamer Knoten oder ein überlastetes Dateisystem | anhalten und fortsetzen (2.6), dann bekommt der Job oft andere Knoten |
-| Seit über einer Stunde kein neuer Punkt in W&B (offline: seit über zwei Stunden keine neue Zeile im Log), aber `squeue` zeigt den Job als `R` | der Job hängt | `scancel <Job-ID>`, dann neu abschicken (2.5). Verloren sind höchstens 30 Minuten. |
-| Der Job wartet länger als einen Tag (`PD`) | der Cluster ist voll | in der Gruppe besprechen. Mit `scancel <Job-ID>` und `--nodes=1` statt `--nodes=2` startet er eher, braucht dann aber doppelt so lange. |
+| Seit über einer Stunde kein neuer Punkt in W&B (offline: seit über zwei Stunden keine neue Zeile im Log), aber `squeue` zeigt den Job als `R` | der Job hängt | Die Person, die abgeschickt hat, löscht ihn mit `scancel <Job-ID>` und schickt neu ab (2.5). Verloren sind höchstens 30 Minuten. |
+| Der Job wartet länger als einen Tag (`PD`) | der Cluster ist voll | in der Gruppe besprechen. Die Person, die abgeschickt hat, kann ihn mit `scancel <Job-ID>` löschen und mit `--nodes=1` statt `--nodes=2` neu abschicken. Dann startet er eher, braucht aber doppelt so lange. |
 | Mail, dass der Workspace in 7 Tagen abläuft | Workspace läuft ab | die Person mit dem Workspace verlängert (Abschnitt 1) |
 | Die Restzeit im Log ist länger als die Zeit, die wir noch haben | das Budget passt nicht | früher beenden (2.7) |
 
-Nach einem Absturz macht ein neu abgeschickter Job immer beim letzten Stand weiter, der höchstens 30 Minuten alt ist. Neu abschicken schadet also nie, wenn kein anderer Job an dem Lauf rechnet.
+Nach einem Absturz macht ein neu abgeschickter Job immer beim letzten Stand weiter, der höchstens 30 Minuten alt ist. Neu abschicken schadet also nie, wenn kein anderer Job an dem Lauf rechnet oder wartet, `squeue --name=sota2-pretrain` also leer ist.
