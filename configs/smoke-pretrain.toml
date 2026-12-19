@@ -1,0 +1,38 @@
+name = "smoke-pretrain"
+group = "hauptlauf"
+seed = 1234
+model_class = "GPTModelV3"
+
+[data]
+tokens = "tokens/fineweb-edu"   # relativ zum Datenordner
+seq_len = 512
+
+[model]
+vocab_size = 50257
+context_length = 2048
+emb_dim = 256
+n_layers = 4
+n_heads = 4
+n_kv_heads = 2
+head_dim = 64
+ffn_dim = 683
+rope_theta = 10000.0
+
+[train]
+tokens = 2_000_000_000   # Budget beim ersten Start, danach steht es in last.pt
+batch_size = 32
+micro_batch_size = 8      # Sequenzen pro GPU und Vorwärtsschritt
+learning_rate = 3e-4
+min_lr_ratio = 0.1
+warmup_steps = 2000
+decay_fraction = 0.2
+weight_decay = 0.1
+beta2 = 0.95
+grad_clip = 1.0
+precision = "bf16-mixed"
+compile_backend = "inductor"
+fused_adamw = true
+log_every = 10            # Schritte
+eval_every = 100
+eval_tokens = 200_000
+checkpoint_minutes = 2

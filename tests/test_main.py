@@ -26,6 +26,8 @@ class MainTest(TestCase):
             {
                 "check",
                 "benchmark",
+                "prepare-tokens",
+                "pretrain",
                 "train",
                 "mini-parquet",
                 "fetch-data",

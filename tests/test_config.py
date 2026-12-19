@@ -1,10 +1,12 @@
 import json
 import tempfile
+import tomllib
 from dataclasses import asdict
 from pathlib import Path
 from unittest import TestCase
 
 from infm_sota2.config import load_config, with_grid
+from infm_sota2.pretrain import load_pretrain_config
 
 CONFIGS = Path(__file__).resolve().parent.parent / "configs"
 SMOKE_CPU = (CONFIGS / "smoke-cpu.toml").read_text(encoding="utf-8")
@@ -48,7 +50,10 @@ class LoadConfigTest(ConfigTestCase):
     def test_every_config_file_loads(self):
         for path in sorted(CONFIGS.glob("*.toml")):
             with self.subTest(config=path.name):
-                load_config(path)
+                if "tokens" in tomllib.loads(path.read_text(encoding="utf-8"))["train"]:
+                    load_pretrain_config(path)
+                else:
+                    load_config(path)
 
     def test_book_config_key_is_rejected(self):
         text = self.changed(
@@ -179,3 +184,22 @@ class JsonTest(ConfigTestCase):
 
         self.assertEqual(record["train"]["learning_rate"], 1e-2)
         self.assertEqual(record["search"]["batch_sizes"], [8, 32, 128])
+
+
+class ModelConfigTest(ConfigTestCase):
+    def test_v3_keys(self):
+        extra = "n_kv_heads = 1"
+        v3 = (
+            SMOKE_CPU.replace("GPTModelV2", "GPTModelV3")
+            .replace(
+                "drop_rate = 0.1", "head_dim = 16\nffn_dim = 64\nrope_theta = 10000.0"
+            )
+            .replace("qkv_bias = true", extra)
+        )
+        self.assertEqual(self.load(v3).model["n_kv_heads"], 1)
+        with self.assertRaisesRegex(ValueError, "missing .*model.n_kv_heads"):
+            self.load(v3.replace(extra, ""))
+        with self.assertRaisesRegex(ValueError, "unknown .*model.drop_rate"):
+            self.load(v3.replace(extra, extra + "\ndrop_rate = 0.1"))
+        with self.assertRaisesRegex(ValueError, "unknown .*model.n_kv_heads"):
+            self.load(SMOKE_CPU.replace("[model]", "[model]\n" + extra))
