@@ -97,7 +97,7 @@ Der Hauptlauf hat 36 Layer, Breite 1536, 12 Q- und 4 KV-Köpfe mit Breite 128 un
    - Eine Datei wird erst unter einem temporären Namen geschrieben und am Ende umbenannt. Ein zweiter Aufruf überspringt fertige Dateien.
 3. **Lesen im Training** über eine Memory-Map, ohne die Dateien in den RAM zu laden.
    - Ein Trainingsbeispiel ist ein Fenster aus `seq_len + 1` Tokens innerhalb einer Datei.
-   - Die Fenster werden einmal mit dem Seed gemischt. Der Lauf merkt sich nur, wie viele Fenster er schon gesehen hat. So sieht jede Zahl von GPUs dieselben Daten, und Fortsetzen springt an diese Stelle.
+   - Die Fenster werden einmal mit dem Seed gemischt. Der Lauf merkt sich die Anzahl der gesehenen Fenster sowie Namen und Größen der Trainingsdateien. Später hinzugefügte Dateien werden separat gemischt und angehängt. So sieht jede Zahl von GPUs dieselben Daten, und Fortsetzen springt an diese Stelle.
    - Reicht das Budget über die vorhandenen Fenster hinaus, bricht der Lauf vor dem Start ab, statt Daten still zu wiederholen.
 
 ### 3. Training: `python -m infm_sota2 pretrain`

@@ -2,8 +2,6 @@
 
 Diese Anleitung führt durch den Hauptlauf aus Woche 10: Workspace einrichten, Lauf starten, Lauf beobachten. Warum alles so gebaut ist, steht im [Entwurf](plans/2026-12-19-hauptlauf-design.md).
 
-> Entwurf: `prepare-tokens`, `pretrain`, `slurm/pretrain.sbatch`, `slurm/prepare-tokens.sbatch` und die Configs `hauptlauf.toml`, `smoke-pretrain.toml` und `instruct-hauptlauf.toml` entstehen erst mit der Umsetzung.
-
 Grundregel für die Gruppe: Wer zuerst kann, macht den nächsten Schritt. Vor dem Starten oder Anhalten des Hauptlaufs sagt man kurz in der Gruppe Bescheid. Es darf immer nur eine Kette laufen.
 
 ## 0. Einmal pro Person: Konto, Login, Klon
@@ -140,6 +138,8 @@ sbatch slurm/prepare-tokens.sbatch \
 - Fertig ist es, wenn `ls "$SOTA2_DATA_DIR/tokens/fineweb-edu"` 61 Dateien mit der Endung `.bin` zeigt, darunter `val.bin`. `du -sh "$SOTA2_DATA_DIR/tokens/fineweb-edu"` gibt rund 90 GB an.
 - Bricht der Job ab, schickt man ihn einfach noch einmal ab. Fertige Dateien werden übersprungen.
 
+Bestehende Token-Dateien müssen unverändert bleiben. Für ein größeres Budget kann man während einer Pause weitere Trainingsdateien hinzufügen. Beim Fortsetzen mischt das Training deren Fenster separat und hängt sie an die bisherige Reihenfolge an.
+
 ### 2.4 Kette testen
 
 Ein Mini-Lauf aus zwei Jobs von je 15 Minuten prüft, ob die Kette pausiert, von selbst weitermacht und auf `STOP` hört:
@@ -198,7 +198,7 @@ Das ist nötig, wenn absehbar ist, dass die Cluster-Zeit nicht reicht. Ein Grund
      --config configs/hauptlauf.toml --tokens 24_000_000_000
    ```
 
-Das neue Budget bleibt gespeichert. Spätere Jobs brauchen `--tokens` nicht mehr.
+Das Training verwendet nur vollständige globale Batches. Das neue Budget bleibt ab der nächsten Sicherung gespeichert. Spätere Jobs brauchen `--tokens` nicht mehr.
 
 ### 2.8 Nach dem Hauptlauf
 
