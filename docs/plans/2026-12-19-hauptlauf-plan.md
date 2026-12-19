@@ -1,6 +1,6 @@
 # Hauptlauf: Umsetzungsplan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Für den umsetzenden Agenten:** Erst den Entwurf und die Anleitung lesen, beide unten verlinkt. Dann Task für Task in dieser Reihenfolge umsetzen, Tests zuerst, nach jedem Task ein Commit. Mit den Superpowers-Skills geht das über superpowers:subagent-driven-development oder superpowers:executing-plans. Die Schritte haben Checkboxen (`- [ ]`) zum Abhaken. Weicht der Code vom Entwurf ab, wird der Entwurf mit angepasst.
 
 **Goal:** Ein `sbatch`-Befehl trainiert ein Qwen3-artiges Modell mit 1 Mrd. Parametern auf FineWeb-Edu über mehrere Slurm-Jobs, mit Pause, Fortsetzen und Instruct-Tuning ab dem eigenen Checkpoint.
 
@@ -20,7 +20,7 @@
 - Keine Namen, Mail-Adressen oder Pfade einer Person in `slurm/` und `configs/`. Das prüft `test_scripts_name_nobody`, auch auf `@`.
 - Jede `srun`-Zeile hat `--kill-on-bad-exit=1`.
 - Docstrings und Kommentare auf Deutsch, Fehlermeldungen auf Englisch, Log-Zeilen für die Gruppe auf Deutsch, wie im übrigen Code.
-- Git: Timo ist Autor, ohne `Co-Authored-By` und ohne Session-Zeilen. Gearbeitet wird auf `feature/hauptlauf`.
+- Git: Commits ohne `Co-Authored-By`- und ohne Session-Zeilen. Gearbeitet wird auf `feature/hauptlauf`, gemergt per Pull Request mit Merge-Commit.
 - Prüfen vor jedem Commit (macht auch der Hook): `uv run ruff check`, `uv run ruff format --check`, `uv run pyright`, `uv run python -m unittest discover -s tests -p 'test*.py'`.
 
 ## Review Focus

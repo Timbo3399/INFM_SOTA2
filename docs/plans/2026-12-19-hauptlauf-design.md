@@ -1,6 +1,6 @@
 # Hauptlauf über die Ferien: Entwurf
 
-Stand: dritte Fassung vom 19.12.2026, noch nicht freigegeben. Ausgangsstand ist `main` bei Commit `aee6aeb`. Die Anleitung für die Gruppe steht in [docs/hauptlauf.md](../hauptlauf.md).
+Stand: dritte Fassung vom 19.12.2026, von der Gruppe freigegeben. Umgesetzt wird nach dem [Umsetzungsplan](2026-12-19-hauptlauf-plan.md). Ausgangsstand ist `main` bei Commit `aee6aeb`. Die Anleitung für die Gruppe steht in [docs/hauptlauf.md](../hauptlauf.md).
 
 ## Warum
 
@@ -62,7 +62,7 @@ Als Fehlschlag gilt, auch wenn alles läuft:
 - **DACHS** (`gpu1`): eine L40S mit 48 GB pro Knoten, höchstens 72 h, keine CPU-Partition. Nur zum Ausweichen.
 - Ob die Rechenknoten ins Internet kommen, zeigt der erste Job mit `slurm/check.sbatch`. Ohne Internet läuft W&B mit `WANDB_MODE=offline`, das gibt es schon.
 - Ob ein Job selbst `sbatch` aufrufen darf, steht nicht im Wiki. Das zeigt der Smoke-Test der Kette. Geht es nicht, schickt man jeden Job von Hand ab, mit demselben Befehl.
-- Git: Timo ist Autor, ohne Co-Autor- und Session-Zeilen. Umgesetzt wird auf einem Branch von `main`.
+- Git: Commits ohne Co-Autor- und Session-Zeilen. Umgesetzt wird auf `feature/hauptlauf`.
 
 ## Was gebaut wird
 
