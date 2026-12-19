@@ -14,7 +14,7 @@ Woche 10 verlangt den Hauptlauf mit eigener Architektur: Pre-Training, Instruct-
 | Ablation und Gegenprobe | keine; die Unit-Tests prüfen die Bausteine |
 | Daten | nur FineWeb-Edu |
 | Wo | bwUniCluster, 2 Knoten mit je 4 H100; DACHS nur zum Ausweichen |
-| Budget | 40 Mrd. Tokens; wird die Zeit knapp, senkt jemand das Budget, und der Abfall beginnt sofort |
+| Budget | 40 Mrd. Tokens; wird die Zeit knapp, senkt jemand das Budget. Der Abfall beginnt dann sofort, solange das neue Budget höchstens das 1,25-Fache der gesehenen Tokens ist, sonst bei 80 % des neuen Budgets |
 | Ablage | ein gemeinsamer Workspace auf dem bwUniCluster |
 | Sicherung | nach Pre-Training und Instruct-Tuning einmal per `scp` auf einen eigenen Rechner |
 | Job-Kette | der Job schickt am Ende seinen Nachfolger ab, aber nur nach einer sauberen Pause |
@@ -26,7 +26,7 @@ Woche 10 verlangt den Hauptlauf mit eigener Architektur: Pre-Training, Instruct-
 
 Ziele:
 
-- Ein `sbatch`-Befehl startet den Hauptlauf. Er läuft über mehrere 72-Stunden-Jobs, bis das Token-Budget erreicht ist.
+- Ein `sbatch`-Befehl startet den Hauptlauf. Er läuft über einen oder mehrere 72-Stunden-Jobs, bis das Token-Budget erreicht ist.
 - Jede Person aus der Gruppe kann den Lauf anhalten, fortsetzen und den letzten Stand laden.
 - Reicht die Cluster-Zeit nicht, lässt sich der Lauf früher sauber beenden.
 - Instruct-Tuning auf SmolTalk ab unserem eigenen Checkpoint.
@@ -168,7 +168,7 @@ Alles eines Laufs liegt unter `$SOTA2_CHECKPOINT_DIR/<name>/`. Ohne die Variable
 - **Fortsetzen:** `pretrain --resume auto` setzt fort, wenn `last.pt` da ist, sonst beginnt der Lauf neu. Die gespeicherte und die neue Config müssen gleich sein. Ausnahmen sind `micro_batch_size`, `compile_backend`, `eval_every`, `log_every`, `checkpoint_minutes` und `train.tokens`, das nach dem Start nicht mehr gilt. Sonst bricht der Start ab und nennt die abweichenden Schlüssel. Die Zahl der GPUs darf sich ändern.
 - **Budget ändern:** nur mit `--tokens <Zahl>` beim Abschicken. Der neue Wert kommt in `last.pt` und gilt auch für alle Nachfolger.
   - Läge der Beginn des Abfalls mit dem neuen Budget schon hinter dem aktuellen Schritt, beginnt der Abfall sofort und läuft bis zum neuen Budget.
-  - Hat der Abfall schon begonnen, bleibt sein Beginn fest. Ein höheres Budget verlängert dann nur den Abfall.
+  - Hat der Abfall schon begonnen, bleibt sein Beginn fest, und ein höheres Budget ist nicht mehr erlaubt. Ein kleineres schon. Mit einem höheren Budget rückte das Ende nach hinten, und die Lernrate spränge nach oben.
 - **W&B:** Der Run läuft mit derselben ID weiter, auch wenn eine andere Person fortsetzt.
 - **Gemeinsamer Workspace:** Eine Person legt ihn an und gibt allen, auch sich selbst, mit `setfacl` Lese- und Schreibrechte, auch für später angelegte Dateien. Jede Person setzt `SOTA2_DATA_DIR` und `SOTA2_CHECKPOINT_DIR` in ihrer `~/.bashrc`. Die Befehle stehen in der Anleitung, Namen und Pfade bleiben aus dem Repo.
 
@@ -182,17 +182,19 @@ sbatch --nodes=2 --mail-user="$SOTA2_MAIL" slurm/pretrain.sbatch --config config
 
 Ablauf eines Jobs:
 
-1. Gibt es `DONE` oder `STOP`, endet der Job sofort.
+1. Gibt es `DONE` oder `STOP`, gibt der Job eine Zeile mit dem Grund aus, `Fertig (Budget erreicht)` oder `Angehalten (STOP)`, und endet sofort.
 2. Das Skript ruft immer `pretrain --resume auto` auf, mit allen Argumenten von `sbatch`. Es liest das Ende des Jobs mit `squeue -h -j $SLURM_JOB_ID -o %e`. Es gibt `pretrain` eine Frist `SOTA2_STOP_MINUTES` Minuten davor mit, Standard 20. Vor jedem Schritt prüft Rang 0, ob die Frist um ist oder die Datei `STOP` da ist, und teilt das allen Rängen mit. Dann sichern alle und enden mit Exit-Code 0.
 3. Danach entscheidet das Skript:
    - Exit-Code nicht 0: keinen Nachfolger. Slurm schickt die Mail für den Fehler.
    - `DONE` oder `STOP` da: keinen Nachfolger.
    - sonst: den Nachfolger mit `sbatch --dependency=afterany:$SLURM_JOB_ID` abschicken. Er bekommt dieselbe Partition, Knotenzahl, dieselben GPUs und Kerne pro Knoten, dasselbe Zeitlimit, `--mail-user="$SOTA2_MAIL"` und dieselben Argumente.
 4. Zwei Bremsen:
-   - Ein Job, der keinen einzigen Schritt geschafft hat, endet mit Fehler.
-   - Nach 5 Jobs schickt die Kette keinen Nachfolger mehr. Das fängt zum Beispiel ein Budget mit einer Null zu viel ab.
+   - Kommt die Frist vor dem ersten Schritt, endet der Job mit Fehler. Kein Fehler ist ein Job ohne Schritt aus einem dieser Gründe:
+     - Das Budget ist beim Start schon erreicht: `DONE` schreiben, Exit-Code 0.
+     - `STOP` liegt schon vor dem ersten Schritt da, etwa weil es jemand während des Ladens angelegt hat: `Angehalten (STOP)` ausgeben, Exit-Code 0.
+   - Nach 5 Jobs schickt die Kette keinen Nachfolger mehr. Das fängt zum Beispiel eine Kette ab, die immer wieder pausiert, ohne fertig zu werden.
 
-Anhalten von Hand geht mit der Datei `STOP` im Lauf-Ordner. Weiter geht es, indem man `STOP` löscht und neu abschickt.
+Anhalten von Hand geht mit der Datei `STOP` im Lauf-Ordner. Weiter geht es, indem man `STOP` löscht und neu abschickt, sobald kein Job des Laufs mehr rechnet oder wartet.
 
 Die Frist kommt aus `squeue` und nicht aus `--signal`, weil ein Signal erst durch `srun` und `torchrun` müsste. Das ist fehleranfälliger.
 
@@ -222,6 +224,7 @@ Alle laufen auf der CPU in Sekunden:
    - Formen und Parameterzahl stimmen.
    - Mit `n_kv_heads == n_heads` rechnet die Attention wie normale Multi-Head-Attention.
    - Bei RoPE hängt der Score zwischen zwei Positionen nur von ihrem Abstand ab.
+   - RoPE dreht um den erwarteten Winkel: Mit `head_dim=2` wird `[1, 0]` an Position 3 zu `[cos 3, sin 3]`.
    - `out_head.weight` ist dasselbe Tensor-Objekt wie das Embedding.
 2. **Configs:** Jede Config in `configs/` lädt weiter. Unbekannte und fehlende Schlüssel melden sich je nach Modellklasse.
 3. **`prepare-tokens`** auf Mini-Parquet:
@@ -233,10 +236,11 @@ Alle laufen auf der CPU in Sekunden:
 7. **Lernrate:**
    - Die Eckpunkte stimmen.
    - `--tokens` mit einem kleineren Budget startet den Abfall sofort.
-   - Nach Beginn des Abfalls bleibt sein Beginn fest.
+   - Nach Beginn des Abfalls bleibt sein Beginn fest, auch mit einem kleineren Budget.
+   - Nach Beginn des Abfalls bricht ein höheres Budget den Start ab.
    - Ein Fortsetzen ohne `--tokens` behält das gespeicherte Budget.
-8. **Frist und `STOP`** führen zu einer Sicherung und Exit-Code 0. Ohne einen einzigen Schritt gibt es Exit-Code 1.
-9. **Die Bash-Logik in `pretrain.sbatch`** schickt den Nachfolger nur im richtigen Fall, mit denselben Ressourcen und Argumenten und höchstens fünfmal. Getestet wird mit einem falschen `sbatch` und `squeue` im `PATH`.
+8. **Frist und `STOP`** führen zu einer Sicherung und Exit-Code 0. Kommt die Frist vor dem ersten Schritt, gibt es Exit-Code 1. Ist das Budget beim Start schon erreicht, gibt es `DONE` und Exit-Code 0. Liegt `STOP` vor dem ersten Schritt da, gibt es `Angehalten (STOP)` und Exit-Code 0.
+9. **Die Bash-Logik in `pretrain.sbatch`** schickt den Nachfolger nur im richtigen Fall, mit denselben Ressourcen und Argumenten und höchstens fünfmal. Findet der Job beim Start `DONE` oder `STOP`, gibt er die Zeile mit dem Grund aus und startet nichts. Getestet wird mit einem falschen `sbatch` und `squeue` im `PATH`.
 
 Dazu ein Durchlauf von Hand vor dem Merge: ein Mini-Lauf auf der CPU, angehalten mit `STOP`, fortgesetzt, fertig mit `DONE`.
 
