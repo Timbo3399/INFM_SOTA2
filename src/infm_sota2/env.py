@@ -27,6 +27,7 @@ class Environment:
     device: torch.device
     wandb_mode: WandbMode
     data_dir: Path
+    checkpoint_dir: Path
     # Unter torchrun aus RANK und WORLD_SIZE, sonst Rang 0 von 1
     rank: int
     world_size: int
@@ -35,9 +36,9 @@ class Environment:
     def detect(cls, smoke_test: bool) -> "Environment":
         """Alles liegt unter dem Arbeitsordner. ``smoke_test`` schaltet W&B ab.
 
-        Zwei Umgebungsvariablen gelten, wenn sie gesetzt und nicht leer sind:
+        Drei Umgebungsvariablen gelten, wenn sie gesetzt und nicht leer sind:
         ``WANDB_MODE`` (``online``, ``offline`` oder ``disabled``, außer im
-        Smoke-Test) und ``SOTA2_DATA_DIR`` als Datenordner statt ``data/``.
+        Smoke-Test) sowie ``SOTA2_DATA_DIR`` und ``SOTA2_CHECKPOINT_DIR``.
         Mit GPU ist das Gerät ``cuda:<LOCAL_RANK>``, ohne torchrun ``cuda:0``."""
         base_dir = Path.cwd()
         rank, local_rank, world_size = _torchrun_ranks()
@@ -48,11 +49,12 @@ class Environment:
         wandb_mode = "disabled" if smoke_test else _wandb_mode_from_environment()
         # Leer zählt wie nicht gesetzt, wie ${SOTA2_DATA_DIR:-data} in setup.sh
         data_dir = Path(os.environ.get("SOTA2_DATA_DIR") or base_dir / "data")
-        return cls(base_dir, device, wandb_mode, data_dir, rank, world_size)
-
-    @property
-    def checkpoint_dir(self) -> Path:
-        return self.base_dir / "checkpoints"
+        checkpoint_dir = Path(
+            os.environ.get("SOTA2_CHECKPOINT_DIR") or base_dir / "checkpoints"
+        )
+        return cls(
+            base_dir, device, wandb_mode, data_dir, checkpoint_dir, rank, world_size
+        )
 
     @property
     def gpu_name(self) -> str | None:

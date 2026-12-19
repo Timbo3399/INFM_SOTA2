@@ -21,13 +21,36 @@ def clean_environment(test: TestCase) -> None:
     patcher = mock.patch.dict(os.environ)
     patcher.start()
     test.addCleanup(patcher.stop)
-    for key in ("WANDB_MODE", "SOTA2_DATA_DIR", "RANK", "LOCAL_RANK", "WORLD_SIZE"):
+    for key in (
+        "SOTA2_CHECKPOINT_DIR",
+        "WANDB_MODE",
+        "SOTA2_DATA_DIR",
+        "RANK",
+        "LOCAL_RANK",
+        "WORLD_SIZE",
+    ):
         os.environ.pop(key, None)
 
 
 class EnvironmentTest(TestCase):
     def setUp(self):
         clean_environment(self)
+
+    def test_checkpoint_dir_from_environment(self):
+        with mock.patch.dict(
+            os.environ, {"SOTA2_CHECKPOINT_DIR": "/tmp/ws/checkpoints"}
+        ):
+            self.assertEqual(
+                Environment.detect(smoke_test=True).checkpoint_dir,
+                Path("/tmp/ws/checkpoints"),
+            )
+
+    def test_empty_checkpoint_dir_means_default(self):
+        with mock.patch.dict(os.environ, {"SOTA2_CHECKPOINT_DIR": ""}):
+            self.assertEqual(
+                Environment.detect(smoke_test=True).checkpoint_dir,
+                Path.cwd() / "checkpoints",
+            )
 
     def test_detect_local_uses_working_directory(self):
         env = Environment.detect(smoke_test=True)
