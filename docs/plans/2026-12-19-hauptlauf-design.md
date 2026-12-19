@@ -165,7 +165,7 @@ Alles eines Laufs liegt unter `$SOTA2_CHECKPOINT_DIR/<name>/`. Ohne die Variable
 
 - **`last.pt`:** Gewichte unter dem Schlüssel `model_state_dict` wie bisher. Dazu kommen Optimizer, Schritt, gesehene Fenster, das aktuelle Budget, der Beginn des Abfalls, falls er schon begonnen hat, Config, W&B-Run-ID und Git-Commit. Bei 1 Mrd. Parametern sind das rund 12 GB. Weil der Schlüssel gleich bleibt, laden `serve` und das Instruct-Tuning die Datei mit dem vorhandenen `load_checkpoint`.
 - **Wann gesichert wird:** alle `checkpoint_minutes` Minuten, vor der Frist und am Ende. Es schreibt nur Rang 0, erst in eine temporäre Datei, dann wird umbenannt. Ein Abbruch beim Schreiben zerstört also nie den letzten Stand.
-- **Fortsetzen:** `pretrain --resume auto` setzt fort, wenn `last.pt` da ist, sonst beginnt der Lauf neu. Die gespeicherte und die neue Config müssen gleich sein. Ausnahmen sind `micro_batch_size`, `compile_backend`, `eval_every`, `checkpoint_minutes` und `train.tokens`, das nach dem Start nicht mehr gilt. Sonst bricht der Start ab und nennt die abweichenden Schlüssel. Die Zahl der GPUs darf sich ändern.
+- **Fortsetzen:** `pretrain --resume auto` setzt fort, wenn `last.pt` da ist, sonst beginnt der Lauf neu. Die gespeicherte und die neue Config müssen gleich sein. Ausnahmen sind `micro_batch_size`, `compile_backend`, `eval_every`, `log_every`, `checkpoint_minutes` und `train.tokens`, das nach dem Start nicht mehr gilt. Sonst bricht der Start ab und nennt die abweichenden Schlüssel. Die Zahl der GPUs darf sich ändern.
 - **Budget ändern:** nur mit `--tokens <Zahl>` beim Abschicken. Der neue Wert kommt in `last.pt` und gilt auch für alle Nachfolger.
   - Läge der Beginn des Abfalls mit dem neuen Budget schon hinter dem aktuellen Schritt, beginnt der Abfall sofort und läuft bis zum neuen Budget.
   - Hat der Abfall schon begonnen, bleibt sein Beginn fest. Ein höheres Budget verlängert dann nur den Abfall.
@@ -183,7 +183,7 @@ sbatch --nodes=2 --mail-user="$SOTA2_MAIL" slurm/pretrain.sbatch --config config
 Ablauf eines Jobs:
 
 1. Gibt es `DONE` oder `STOP`, endet der Job sofort.
-2. Das Skript ruft immer `pretrain --resume auto` auf, mit allen Argumenten von `sbatch`. Es liest das Ende des Jobs mit `squeue -h -j $SLURM_JOB_ID -o %e`. Es gibt `pretrain` eine Frist `SOTA2_STOP_MINUTES` Minuten davor mit, Standard 20. Nach jedem Schritt prüft Rang 0, ob die Frist um ist oder die Datei `STOP` da ist, und teilt das allen Rängen mit. Dann sichern alle und enden mit Exit-Code 0.
+2. Das Skript ruft immer `pretrain --resume auto` auf, mit allen Argumenten von `sbatch`. Es liest das Ende des Jobs mit `squeue -h -j $SLURM_JOB_ID -o %e`. Es gibt `pretrain` eine Frist `SOTA2_STOP_MINUTES` Minuten davor mit, Standard 20. Vor jedem Schritt prüft Rang 0, ob die Frist um ist oder die Datei `STOP` da ist, und teilt das allen Rängen mit. Dann sichern alle und enden mit Exit-Code 0.
 3. Danach entscheidet das Skript:
    - Exit-Code nicht 0: keinen Nachfolger. Slurm schickt die Mail für den Fehler.
    - `DONE` oder `STOP` da: keinen Nachfolger.
@@ -211,7 +211,7 @@ Die Frist kommt aus `squeue` und nicht aus `--signal`, weil ein Signal erst durc
 ### 7. Configs
 
 - `configs/hauptlauf.toml`, wie oben.
-- `configs/smoke-pretrain.toml`: dasselbe Modell, verkleinert. Das Budget ist so gesetzt, dass ein Job mit `--time=00:15:00` und `SOTA2_STOP_MINUTES=5` einmal pausiert und der Nachfolger fertig wird.
+- `configs/smoke-pretrain.toml`: dasselbe Modell, verkleinert, mit einem Budget weit über einen 15-Minuten-Job hinaus. Der Smoke-Test der Kette pausiert einmal, setzt im zweiten Job fort und endet dort mit `STOP`. `DONE` prüfen die lokalen Tests.
 - `configs/instruct-hauptlauf.toml`, wie oben.
 
 ### 8. Tests

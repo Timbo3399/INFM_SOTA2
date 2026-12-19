@@ -142,7 +142,7 @@ sbatch slurm/prepare-tokens.sbatch \
 
 ### 2.4 Kette testen
 
-Ein Mini-Lauf aus zwei Jobs von je 15 Minuten prüft, ob die Kette pausiert und von selbst weitermacht:
+Ein Mini-Lauf aus zwei Jobs von je 15 Minuten prüft, ob die Kette pausiert, von selbst weitermacht und auf `STOP` hört:
 
 ```bash
 SOTA2_STOP_MINUTES=5 sbatch --nodes=1 --gres=gpu:1 --cpus-per-task=24 --time=00:15:00 \
@@ -151,8 +151,8 @@ SOTA2_STOP_MINUTES=5 sbatch --nodes=1 --gres=gpu:1 --cpus-per-task=24 --time=00:
 
 1. Job 1 läuft rund 10 Minuten. Dann steht im Log `Pausiert (Frist)`.
 2. `squeue -u $USER` zeigt danach Job 2, erst wartend, dann laufend.
-3. Im Log von Job 2 steht `Fortgesetzt bei Schritt …`.
-4. Job 2 endet mit `Fertig (Budget erreicht)`. Im Ordner `"$SOTA2_CHECKPOINT_DIR/smoke-pretrain"` liegt die Datei `DONE`.
+3. Im Log von Job 2 steht `Fortgesetzt bei Schritt …`. Jetzt `touch "$SOTA2_CHECKPOINT_DIR/smoke-pretrain/STOP"`.
+4. Job 2 endet kurz danach mit `Angehalten (STOP)`. `squeue -u $USER` zeigt keinen Job 3.
 5. Aufräumen: `rm -r "$SOTA2_CHECKPOINT_DIR/smoke-pretrain"`.
 
 Kommt kein Job 2, darf ein Job auf dem Cluster keinen anderen abschicken. Dann geht der Hauptlauf trotzdem: Nach jedem 72-Stunden-Job schickt jemand denselben `sbatch`-Befehl noch einmal ab.
