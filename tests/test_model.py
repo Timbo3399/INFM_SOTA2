@@ -15,11 +15,15 @@ from infm_sota2.model import (
     FeedForward,
     GPTModel,
     GPTModelV2,
+    GPTModelV3,
     MultiHeadAttention,
+    TransformerBlockV3,
+    apply_rope,
     build_model,
     convert_v1_state_dict,
     download_weights,
     load_pretrained,
+    rope_tables,
     sha256_of,
 )
 from tests.helpers import TINY_CONFIG, tiny_model
@@ -302,3 +306,108 @@ class MultiHeadAttentionTest(TestCase):
             AssertionError, "Number of tokens 7 exceeds context length 6"
         ):
             self.attention(torch.rand(1, 7, 3))
+
+
+TINY_V3 = {
+    "vocab_size": 20,
+    "context_length": 8,
+    "emb_dim": 16,
+    "n_layers": 2,
+    "n_heads": 4,
+    "n_kv_heads": 2,
+    "head_dim": 4,
+    "ffn_dim": 24,
+    "rope_theta": 10000.0,
+}
+
+
+class GPTModelV3Test(TestCase):
+    def test_forward_shape(self):
+        model = GPTModelV3(TINY_V3)
+        self.assertEqual(model(torch.zeros(2, 8, dtype=torch.long)).shape, (2, 8, 20))
+
+    def test_parameter_count_of_main_run(self):
+        cfg = {
+            "vocab_size": 50257,
+            "context_length": 2048,
+            "emb_dim": 1536,
+            "n_layers": 36,
+            "n_heads": 12,
+            "n_kv_heads": 4,
+            "head_dim": 128,
+            "ffn_dim": 4096,
+            "rope_theta": 10000.0,
+        }
+        with torch.device("meta"):
+            model = GPTModelV3(cfg)
+        self.assertEqual(sum(p.numel() for p in model.parameters()), 983_285_760)
+
+    def test_out_head_shares_embedding(self):
+        model = GPTModelV3(TINY_V3)
+        self.assertIs(model.out_head.weight, model.tok_emb.weight)
+
+    def test_is_causal(self):
+        model = GPTModelV3(TINY_V3).eval()
+        a = torch.randint(0, 20, (1, 8))
+        b = a.clone()
+        b[0, 5] = (a[0, 5] + 1) % 20
+        torch.testing.assert_close(model(a)[:, :5], model(b)[:, :5])
+
+    def test_rope_score_depends_only_on_distance(self):
+        cos, sin = rope_tables(head_dim=8, context_length=32, theta=10000.0)
+        q, k = torch.randn(1, 1, 1, 8), torch.randn(1, 1, 1, 8)
+
+        def score(m, n):
+            qm = apply_rope(q, cos[m : m + 1], sin[m : m + 1])
+            kn = apply_rope(k, cos[n : n + 1], sin[n : n + 1])
+            return (qm * kn).sum()
+
+        torch.testing.assert_close(score(2, 5), score(20, 23))
+
+    def test_gqa_matches_repeated_kv(self):
+        # Attention eines Blocks gegen eine Referenz: K und V per repeat_interleave
+        # auf n_heads erweitert, Softmax(QK^T/sqrt(d) + Kausalmaske) V von Hand.
+        block = GPTModelV3(TINY_V3).trf_blocks[0]
+        assert isinstance(block, TransformerBlockV3)
+        att = block.att
+        x = torch.randn(2, 8, 16)
+        c, s = rope_tables(4, 8, 10000.0)
+        block_attention_output = att(x, c, s)
+
+        def heads(proj):
+            return proj(x).view(2, 8, -1, 4).transpose(1, 2)
+
+        q = apply_rope(att.q_norm(heads(att.q_proj)), c, s)
+        k = apply_rope(att.k_norm(heads(att.k_proj)), c, s).repeat_interleave(2, 1)
+        v = heads(att.v_proj).repeat_interleave(2, 1)
+        scores = q @ k.transpose(-2, -1) / 2
+        scores.masked_fill_(torch.ones(8, 8, dtype=torch.bool).triu(1), -torch.inf)
+        reference = att.out_proj((scores.softmax(-1) @ v).transpose(1, 2).reshape_as(x))
+        torch.testing.assert_close(block_attention_output, reference)
+
+    def test_no_bias_and_no_dropout(self):
+        model = GPTModelV3(TINY_V3)
+        self.assertFalse(
+            [n for n, _ in model.named_parameters() if n.endswith(".bias")]
+        )
+        self.assertFalse([m for m in model.modules() if isinstance(m, nn.Dropout)])
+
+    def test_output_projections_are_scaled(self):
+        torch.manual_seed(0)
+        model = GPTModelV3(
+            {
+                **TINY_V3,
+                "emb_dim": 256,
+                "ffn_dim": 512,
+                "n_heads": 8,
+                "head_dim": 32,
+                "n_kv_heads": 4,
+                "n_layers": 8,
+            }
+        )
+        block = model.trf_blocks[0]
+        assert isinstance(block, TransformerBlockV3)
+        self.assertAlmostEqual(
+            block.att.out_proj.weight.std().item(), 0.02 / 4, delta=0.0005
+        )
+        self.assertAlmostEqual(block.att.q_proj.weight.std().item(), 0.02, delta=0.002)

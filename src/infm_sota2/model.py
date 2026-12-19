@@ -292,7 +292,124 @@ def convert_v1_state_dict(state: dict[str, Tensor]) -> dict[str, Tensor]:
 
 
 # Die Werte von model_class in den TOML-Dateien
-MODEL_CLASSES = {"GPTModel": GPTModel, "GPTModelV2": GPTModelV2}
+V3_CONFIG_TYPES: dict[str, type] = {
+    "vocab_size": int,
+    "context_length": int,
+    "emb_dim": int,
+    "n_layers": int,
+    "n_heads": int,
+    "n_kv_heads": int,
+    "head_dim": int,
+    "ffn_dim": int,
+    "rope_theta": float,
+}
+
+
+def rope_tables(
+    head_dim: int, context_length: int, theta: float
+) -> tuple[Tensor, Tensor]:
+    if head_dim % 2:
+        raise ValueError("head_dim must be even")
+    inv = theta ** (-torch.arange(0, head_dim, 2).float() / head_dim)
+    angles = torch.outer(torch.arange(context_length).float(), inv).repeat(1, 2)
+    return angles.cos(), angles.sin()
+
+
+def apply_rope(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
+    a, b = x.chunk(2, dim=-1)
+    return (x * cos + torch.cat((-b, a), dim=-1) * sin).to(x.dtype)
+
+
+class GroupedAttention(nn.Module):
+    def __init__(self, cfg: dict[str, Any]):
+        super().__init__()
+        h, kv = cfg["n_heads"], cfg["n_kv_heads"]
+        if kv <= 0 or h % kv:
+            raise ValueError("n_heads must be divisible by n_kv_heads")
+        e, d = cfg["emb_dim"], cfg["head_dim"]
+        self.head_dim = d
+        self.q_proj = nn.Linear(e, h * d, bias=False)
+        self.k_proj = nn.Linear(e, kv * d, bias=False)
+        self.v_proj = nn.Linear(e, kv * d, bias=False)
+        self.out_proj = nn.Linear(h * d, e, bias=False)
+        self.q_norm = nn.RMSNorm(d, eps=1e-6)
+        self.k_norm = nn.RMSNorm(d, eps=1e-6)
+
+    def forward(self, x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
+        b, t, _ = x.shape
+
+        def heads(y: Tensor) -> Tensor:
+            return y.view(b, t, -1, self.head_dim).transpose(1, 2)
+
+        v = heads(self.v_proj(x))
+        q = apply_rope(self.q_norm(heads(self.q_proj(x))), cos, sin)
+        k = apply_rope(self.k_norm(heads(self.k_proj(x))), cos, sin)
+        y = F.scaled_dot_product_attention(
+            q.to(v.dtype), k.to(v.dtype), v, is_causal=True, enable_gqa=True
+        )
+        return self.out_proj(y.transpose(1, 2).reshape(b, t, -1))
+
+
+class SwiGLU(nn.Module):
+    def __init__(self, e: int, f: int):
+        super().__init__()
+        self.gate = nn.Linear(e, f, bias=False)
+        self.up = nn.Linear(e, f, bias=False)
+        self.down = nn.Linear(f, e, bias=False)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.down(F.silu(self.gate(x)) * self.up(x))
+
+
+class TransformerBlockV3(nn.Module):
+    def __init__(self, cfg: dict[str, Any]):
+        super().__init__()
+        e = cfg["emb_dim"]
+        self.norm1 = nn.RMSNorm(e, eps=1e-6)
+        self.norm2 = nn.RMSNorm(e, eps=1e-6)
+        self.att = GroupedAttention(cfg)
+        self.ff = SwiGLU(e, cfg["ffn_dim"])
+
+    def forward(self, x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
+        x = x + self.att(self.norm1(x), cos, sin)
+        return x + self.ff(self.norm2(x))
+
+
+class GPTModelV3(nn.Module):
+    cos: Tensor
+    sin: Tensor
+
+    def __init__(self, cfg: dict[str, Any]):
+        super().__init__()
+        e, v, n = cfg["emb_dim"], cfg["vocab_size"], cfg["n_layers"]
+        cos, sin = rope_tables(
+            cfg["head_dim"], cfg["context_length"], cfg["rope_theta"]
+        )
+        self.register_buffer("cos", cos, persistent=False)
+        self.register_buffer("sin", sin, persistent=False)
+        self.tok_emb = nn.Embedding(v, e)
+        self.trf_blocks = nn.ModuleList(TransformerBlockV3(cfg) for _ in range(n))
+        self.final_norm = nn.RMSNorm(e, eps=1e-6)
+        self.out_head = nn.Linear(e, v, bias=False)
+        self.out_head.weight = self.tok_emb.weight
+        for name, param in self.named_parameters():
+            if param.ndim == 2:
+                residual = name.endswith(("att.out_proj.weight", "ff.down.weight"))
+                nn.init.normal_(param, std=0.02 / (2 * n) ** 0.5 if residual else 0.02)
+
+    def forward(self, in_idx: Tensor) -> Tensor:
+        x = self.tok_emb(in_idx)
+        t = x.size(1)
+        for block in self.trf_blocks:
+            x = block(x, self.cos[:t], self.sin[:t])
+        return self.out_head(self.final_norm(x))
+
+
+MODEL_CLASSES = {
+    "GPTModel": GPTModel,
+    "GPTModelV2": GPTModelV2,
+    "GPTModelV3": GPTModelV3,
+}
 
 
 def build_model[M: nn.Module](
