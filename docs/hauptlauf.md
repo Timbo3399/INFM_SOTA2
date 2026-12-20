@@ -214,11 +214,11 @@ Das Training verwendet nur vollständige globale Batches. Das neue Budget steht 
    .venv/bin/hf download HuggingFaceTB/smoltalk --repo-type dataset \
      --include "data/all/*" --local-dir "$SOTA2_DATA_DIR/smoltalk"
 
-   sbatch --partition=gpu_h100 --gres=gpu:4 --mem=200G --time=12:00:00 slurm/train_instruct.sbatch \
+   sbatch --partition=gpu_h100 --gres=gpu:4 --mem=400G --time=24:00:00 slurm/train_instruct.sbatch \
      --config configs/instruct-hauptlauf.toml --init "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"
    ```
 
-   Das Skript ist auf DACHS mit 64 GB Speicher eingestellt. Für SmolTalk auf 4 GPUs reicht das wahrscheinlich nicht, deshalb `--mem=200G`.
+   Das Skript fordert 64 GB Hauptspeicher an, gedacht für DACHS mit einer GPU pro Knoten. Hier hält jeder der 4 Prozesse ganz SmolTalk im Speicher, an einer der neun Dateien gemessen und hochgerechnet rund 50 GB. Deshalb `--mem=400G`, ein Knoten hat 768 GB. Das Instruct-Tuning kann nicht fortsetzen, deshalb die großzügige Zeit.
 
 4. **Sichern:** Das Ergebnis des Instruct-Tunings heißt `instruct-hauptlauf-gpus4.pth`. Es liegt direkt in `$SOTA2_CHECKPOINT_DIR`, nicht in `hauptlauf/`. Auf dem eigenen Rechner holen:
 
@@ -347,10 +347,10 @@ Sichern wie dort, nur vom Login-Knoten von DACHS. Jedes `scp` fragt nach OTP und
 scp of_<HSO-Kürzel>@dachs-login.hs-esslingen.de:<Pfad>/checkpoints/hauptlauf/last.pt .
 ```
 
-`slurm/train_instruct.sbatch` ist schon auf DACHS eingestellt, mit einer GPU und 64 GB pro Knoten. Die 32 Gespräche pro Schritt teilen sich auf die GPUs auf, mit 8 Knoten sind es 4 pro GPU wie im Pre-Training. Das Instruct-Tuning kann nicht fortsetzen, deshalb bekommt es die vollen 72 Stunden:
+`slurm/train_instruct.sbatch` ist schon auf DACHS eingestellt, mit einer GPU pro Knoten. Die 32 Gespräche pro Schritt teilen sich auf die GPUs auf, mit 8 Knoten sind es 4 pro GPU wie im Pre-Training. Jeder Prozess hält ganz SmolTalk im Speicher, rund 50 GB, deshalb `--mem=128G` statt der 64 GB aus dem Skript. Gerechnet, nicht gemessen, dauert das Instruct-Tuning rund einen halben Tag. Es kann nicht fortsetzen, deshalb bekommt es trotzdem die vollen 72 Stunden:
 
 ```bash
-sbatch --nodes=8 --time=72:00:00 slurm/train_instruct.sbatch \
+sbatch --nodes=8 --mem=128G --time=72:00:00 slurm/train_instruct.sbatch \
   --config configs/instruct-hauptlauf.toml --init "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"
 ```
 

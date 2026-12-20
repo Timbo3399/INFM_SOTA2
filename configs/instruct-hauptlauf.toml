@@ -10,7 +10,7 @@ report = true
 [data]
 instruct_files = "smoltalk/data/all"
 train_ratio = 0.9
-val_ratio = 0.05
+val_ratio = 0.005   # rund 5800 Gespräche; jeder Prozess prüft alle, in fp32
 seq_len = 2048
 
 [model]
@@ -30,7 +30,7 @@ learning_rate = 2e-5
 epochs = 1
 weight_decay = 0.1
 grad_clip = 1.0
-eval_every = 500
+eval_every = 2000   # rund 16 Prüfungen in der Epoche von rund 32.000 Schritten
 log_every = 50
 precision = "bf16-mixed"
 compile_backend = "inductor"

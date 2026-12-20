@@ -291,7 +291,9 @@ def fit(
         step_model,
         optimizer,
         train_loader,
-        data.loader("val", settings.batch_size),
+        # Jeder Prozess prüft alle Validierungsdaten, aber nur mit seinem Teil des
+        # Batches. Mit dem ganzen Batch reichte der GPU-Speicher sonst nicht immer.
+        data.loader("val", local_batch_size),
         env.device,
         epochs=settings.epochs,
         eval_every=settings.eval_every,
