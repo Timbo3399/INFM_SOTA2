@@ -35,6 +35,8 @@ Grundregel für die Gruppe: Wer zuerst kann, macht den nächsten Schritt. Vor de
    .venv/bin/wandb login --verify
    ```
 
+   Kommt `API key verification failed`, war der Key nicht richtig eingefügt. Er steht dann trotzdem in `~/.netrc`, und ein zweites `wandb login` hält ihn für gültig. Deshalb mit `--relogin` noch einmal: `.venv/bin/wandb login --relogin --verify`.
+
 6. Den Prüf-Job abschicken. Er zeigt, ob die Rechenknoten ins Internet kommen:
 
    ```bash
@@ -112,7 +114,7 @@ bash slurm/setup.sh
 
 ### 2.2 Daten laden
 
-Das passiert einmal für alle, auf dem Login-Knoten. Trainiert wird auf FineWeb-Edu und DCLM im Verhältnis 60 zu 40, warum, steht im [Entwurf](plans/2026-12-19-hauptlauf-design.md#2-daten). Die 40 Trainingsdateien aus FineWeb-Edu sind 86 GB groß, die 20 aus DCLM 63 GB. Dazu kommt eine Datei aus FineWeb-Edu für die Validierung:
+Das passiert einmal für alle, auf dem Login-Knoten. Trainiert wird auf FineWeb-Edu und DCLM im Verhältnis 60 zu 40, warum, steht im [Entwurf](plans/2026-12-19-hauptlauf-design.md#2-daten). Die 40 Trainingsdateien aus FineWeb-Edu sind 86 GB groß, die 20 aus DCLM 56 GB. Dazu kommt eine Datei aus FineWeb-Edu für die Validierung:
 
 ```bash
 .venv/bin/hf download HuggingFaceFW/fineweb-edu --repo-type dataset \
@@ -123,7 +125,7 @@ Das passiert einmal für alle, auf dem Login-Knoten. Trainiert wird auf FineWeb-
   --include "data/train-000[01]?-of-00100.parquet" --local-dir "$SOTA2_DATA_DIR/dclm"
 ```
 
-Bricht die Verbindung ab, denselben Befehl noch einmal ausführen. Fertige Dateien werden übersprungen. Prüfen: `ls "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT" | wc -l` zeigt `41`, `ls "$SOTA2_DATA_DIR/dclm/data" | wc -l` zeigt `20`.
+Bricht die Verbindung ab, denselben Befehl noch einmal ausführen. Fertige Dateien werden übersprungen. Prüfen: `ls "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT" | wc -l` zeigt `41`, `ls "$SOTA2_DATA_DIR/dclm/data" | wc -l` zeigt `20`. `du -sh --apparent-size "$SOTA2_DATA_DIR/fineweb-edu" "$SOTA2_DATA_DIR/dclm"` zeigt rund `81G` und `53G`, denn `du` rechnet in GiB.
 
 ### 2.3 Tokenisieren
 
@@ -138,7 +140,7 @@ sbatch slurm/prepare-tokens.sbatch \
 ```
 
 - `squeue -u $USER` zeigt den Job, `logs/sota2-prepare-<Job-ID>.out` den Fortschritt.
-- Fertig ist es, wenn `ls "$SOTA2_DATA_DIR/tokens/hauptlauf"` 61 Dateien mit der Endung `.bin` zeigt: 40 aus FineWeb-Edu, 20 aus DCLM (`train-…`) und `val.bin`. `du -sh "$SOTA2_DATA_DIR/tokens/hauptlauf"` gibt rund 100 GB an.
+- Fertig ist es, wenn `ls "$SOTA2_DATA_DIR/tokens/hauptlauf"` 61 Dateien mit der Endung `.bin` zeigt: 40 aus FineWeb-Edu, 20 aus DCLM (`train-…`) und `val.bin`. `du -sh --apparent-size "$SOTA2_DATA_DIR/tokens/hauptlauf"` zeigt rund `95G`, das sind rund 100 GB.
 - Bricht der Job ab, schickt man ihn einfach noch einmal ab. Fertige Dateien werden übersprungen.
 - Erst danach den Hauptlauf starten. Der erste Start mischt alle Dateien, die dann im Ordner liegen. DCLM-Dateien, die erst später dazukommen, kämen erst ganz am Ende dran statt gemischt.
 
@@ -301,12 +303,11 @@ Der erste zeigt wie in Abschnitt 0 in der Zeile `internet`, ob die Rechenknoten 
 
 ### Zu Abschnitt 1: Workspace
 
-Die Befehle sind dieselben. Zwei Dinge nennt das Wiki für DACHS nicht, sie zeigen sich erst beim Einrichten:
+Die Befehle sind dieselben und klappen dort wie beschrieben, ausprobiert am 20.12.2026: `ws_allocate sota2 60` gibt die vollen 60 Tage mit drei Verlängerungen, und `setfacl` funktioniert. `ws_list` zeigt, bis wann der Workspace läuft.
 
-- Erlaubt DACHS keine 60 Tage, sagt `ws_allocate` das und nennt die Höchstdauer. `ws_list` zeigt, bis wann der Workspace läuft und wie oft er sich noch verlängern lässt.
-- Meldet `setfacl` `Operation not supported`, kann nur die Person mit dem Workspace hineinschreiben. Dann startet, hält an und setzt fort nur sie, und die anderen verfolgen den Lauf in W&B.
+Gebraucht werden rund 270 GB: 143 GB Parquet, 100 GB Tokens und `last.pt` beim Sichern zweimal. Wie viel die Hochschule auf BeeGFS noch frei hat, lässt sich nicht abfragen: `beegfs-ctl --getquota` dürfen nur Admins aufrufen, und `df -h` zeigt nur das ganze Dateisystem. Ist die Grenze erreicht, steht im Log `Disk quota exceeded`.
 
-Gebraucht werden rund 280 GB: 149 GB Parquet, 100 GB Tokens und `last.pt` beim Sichern zweimal.
+`du -sh` zeigt auf DACHS weniger an, als die Dateien groß sind. Nach dem Download in 2.2 waren es 62G statt 81G für FineWeb-Edu und 45G statt 53G für DCLM. Die Dateien waren trotzdem vollständig, ihre Gesamtgröße stimmte auf das Byte mit Hugging Face überein. Die echte Größe zeigt `du -sh --apparent-size`, wie in 2.2 und 2.3.
 
 ### Zu 2.3: Tokenisieren
 

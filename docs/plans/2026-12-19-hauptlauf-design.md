@@ -87,7 +87,7 @@ Der Hauptlauf hat 36 Layer, Breite 1536, 12 Q- und 4 KV-Köpfe mit Breite 128 un
 
 1. **Laden** auf dem Login-Knoten mit `hf download` aus `huggingface-hub`, ohne neuen Code:
    - fürs Training die 40 Dateien `sample/100BT/00[0-3]_*.parquet` aus FineWeb-Edu, je rund 2,15 GB, zusammen 86 GB und rund 30 Mrd. Tokens
-   - dazu die 20 Dateien `data/train-000[01]?-of-00100.parquet` aus `HuggingFaceFW/dclm_100BT-shuffled`, je rund 3,2 GB, zusammen 63 GB und rund 21 Mrd. Tokens. Die Dokumente dort sind schon gemischt, die ersten 20 Dateien sind also eine Zufallsauswahl.
+   - dazu die 20 Dateien `data/train-000[01]?-of-00100.parquet` aus `HuggingFaceFW/dclm_100BT-shuffled`, je rund 2,8 GB, zusammen 56 GB und rund 21 Mrd. Tokens. Die Dokumente dort sind schon gemischt, die ersten 20 Dateien sind also eine Zufallsauswahl.
    - für die Validierung die Datei `sample/100BT/013_00009.parquet` aus FineWeb-Edu
 
    Das sind rund 50 Mrd. Tokens, 60 % FineWeb-Edu und 40 % DCLM. Das Budget von 40 Mrd. Tokens nimmt daraus zufällige Fenster. Das Verhältnis kommt von SmolLM2 ([Paper](https://arxiv.org/abs/2502.02737), Tabelle 1, Modelle mit 1,7 Mrd. Parametern und je 350 Mrd. Tokens): Gegenüber FineWeb-Edu allein verlor die Mischung wenig Schulwissen (MMLU 37,0 statt 37,5, ARC 56,0 statt 57,5) und gewann Alltagswissen (HellaSwag 62,2 statt 60,1, CommonsenseQA 38,5 statt 36,2). DCLM wurde mit einem Klassifikator ausgewählt, der auf Instruktionsdaten und Antworten aus r/ExplainLikeImFive trainiert ist, und enthält deshalb mehr Frage-Antwort-Text. Beide Datensätze laden ohne Anmeldung und stehen unter ODC-By.

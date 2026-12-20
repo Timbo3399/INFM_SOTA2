@@ -235,6 +235,7 @@ Dann wie immer auf einem Branch committen und einen Pull Request stellen. Auf de
 | Was man sieht | Ursache | Abhilfe |
 |---|---|---|
 | `Connection timed out` beim Einloggen | kein VPN oder VPN mit Split-Tunneling | VPN der HS Offenburg ohne Split-Tunneling |
+| `Could not resolve host: github.com` beim `git clone` | kurzer Aussetzer der Namensauflösung auf dem Login-Knoten | einfach noch einmal versuchen |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | Der Server meldet einen anderen Schlüssel. | nicht verbinden, Fingerabdruck mit dem Wiki vergleichen |
 | `Permission denied` nach `Your OTP:` | Code abgelaufen oder falsches Passwort | nächsten Code abwarten, das Service-Passwort nehmen, nicht das der Hochschule |
 | Job steht lange auf `PD` mit `(Priority)` oder `(Resources)` | alle Knoten belegt | warten, `squeue -u $USER --start` zeigt die Schätzung. Weniger Knoten starten früher. |
@@ -248,8 +249,10 @@ Dann wie immer auf einem Branch committen und einen Pull Request stellen. Auf de
 | `FileNotFoundError` mit `data/smoltalk` | SmolTalk fehlt | Download-Befehl aus dem Job-Log, siehe oben |
 | `RuntimeError: Parquet input requires PyArrow` | PyArrow fehlt in der `.venv` | `uv pip install --python .venv/bin/python pyarrow` |
 | W&B bricht ab, weil kein API-Key da ist | kein Login auf dem Cluster | `uv run wandb login --verify` oder `export WANDB_MODE=disabled` |
+| `API key verification failed` bei `wandb login` | Key nicht richtig eingefügt. Er steht trotzdem in `~/.netrc`, ein zweites `wandb login` hält ihn deshalb für gültig. | `uv run wandb login --relogin --verify`, den Key genau einmal einfügen |
 | `The NVIDIA driver on your system is too old` | Treiber kann kein CUDA 13 | Job 1 zeigt den Treiber, Timo entscheidet über einen anderen CUDA-Index (README, Abschnitt „Versionen“) |
-| `Disk quota exceeded` | Home-Verzeichnis voll | `uv cache clean`, alte Checkpoints löschen |
+| `Disk quota exceeded` | Home-Verzeichnis voll, oder im Workspace ist die Grenze der Hochschule auf BeeGFS erreicht | `uv cache clean`, alte Checkpoints löschen. Die Grenze der Hochschule kann man nicht abfragen, dann den DACHS-Support fragen. |
+| `du -sh` zeigt weniger, als die Dateien groß sind | `du` zählt den belegten Platz, und der ist auf BeeGFS kleiner | kein Fehler, `du -sh --apparent-size` zeigt die echte Größe |
 | `uv sync` meldet, dass `uv.lock` aktualisiert werden müsste | `pyproject.toml` im Klon geändert | `git status`, eigene Änderung zurücknehmen, `git pull` |
 | `$'\r': command not found` | Skript mit Windows-Zeilenenden, etwa per `scp` kopiert | Skripte nur über git holen, die `.gitattributes` erzwingt LF |
 
