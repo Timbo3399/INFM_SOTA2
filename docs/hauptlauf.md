@@ -238,11 +238,16 @@ Der Run liegt im Projekt [`SOTA_2`](https://wandb.ai/hochschule-offenburg/SOTA_2
 
 **Wie oft:** zweimal am Tag reicht, morgens und abends, je fünf Minuten. Bei einem Absturz kommt eine Mail an die Person, die abgeschickt hat. `squeue` bitte nicht in einer Schleife oder mit `watch` aufrufen, das verbietet der Cluster.
 
-**Ohne Internet auf den Rechenknoten** (`WANDB_MODE=offline`): Der Job schreibt die W&B-Daten nach `wandb/` im Klon der Person, die abgeschickt hat. Der Login-Knoten kommt ins Internet und sieht denselben Ordner. Von dort kann ein Live-Sync die Daten hochladen, während der Job läuft. Die Person startet ihn, sobald der Job läuft, auf dem Login-Knoten in ihrem Klon:
+**Ohne Internet auf den Rechenknoten** (`WANDB_MODE=offline`): Der Job schreibt die W&B-Daten nach `wandb/` im Klon der Person, die abgeschickt hat. Der Login-Knoten kommt ins Internet und sieht denselben Ordner. Von dort kann ein Live-Sync die Daten hochladen, während der Job läuft. Den Ordner des Jobs gibt es erst, wenn im Log `Neuer Lauf` oder `Fortgesetzt bei Schritt …` steht, und dann ist er der neueste. Ab da startet die Person den Live-Sync, auf dem Login-Knoten in ihrem Klon:
 
 ```bash
-run=$(ls -td wandb/offline-run-* | head -n 1)
-nohup env WANDB_MODE=online .venv/bin/wandb beta sync --live --yes "$run" > logs/wandb-live.log 2>&1 &
+run=$(ls -td wandb/offline-run-* 2>/dev/null | head -n 1)
+if [ -n "$run" ]; then
+  nohup env WANDB_MODE=online .venv/bin/wandb beta sync --live --yes "$run" > logs/wandb-live.log 2>&1 &
+  echo "Live-Sync für $run"
+else
+  echo "Noch kein W&B-Ordner, der Job hat W&B noch nicht gestartet"
+fi
 ```
 
 - Dann sehen alle die Kurven wie gewohnt in W&B. Ausprobiert ist das noch nicht, Stand 20.12.2026.
