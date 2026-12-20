@@ -114,10 +114,10 @@ W&B ist kein Muss. Wer den Zugang zum Team hat, meldet sich einmal auf dem Login
 uv run wandb login --verify
 ```
 
-Ohne W&B vor dem Abschicken `export WANDB_MODE=disabled` setzen. `sbatch` gibt die Variablen des Terminals an den Job weiter. Kommen die Rechenknoten nicht ins Internet (das zeigt Job 1), heißt es `export WANDB_MODE=offline`. Die Läufe lädt man dann nach dem Job auf dem Login-Knoten hoch:
+Ohne W&B vor dem Abschicken `export WANDB_MODE=disabled` setzen. `sbatch` gibt die Variablen des Terminals beim Abschicken an den Job weiter. Die Rechenknoten kommen nicht immer ins Internet: Am 20.12.2026 meldete derselbe Knoten erst `nein` und kurz danach `ja`. Startet ein Job W&B online und bekommt keine Verbindung, bricht er nach spätestens 90 Sekunden ab. Sicher ist deshalb `export WANDB_MODE=offline`. Die Läufe lädt man dann nach dem Job auf dem Login-Knoten hoch:
 
 ```bash
-uv run wandb sync wandb/offline-run-*
+WANDB_MODE=online uv run wandb sync wandb/offline-run-*
 ```
 
 ### SmolTalk für Instruction-Tuning
@@ -248,8 +248,10 @@ Dann wie immer auf einem Branch committen und einen Pull Request stellen. Auf de
 | `FileNotFoundError` mit einem Pfad in `data/` | Parquet-Dateien fehlen oder `SOTA2_DATA_DIR` zeigt woandershin | Parquet-Dateien ablegen, `setup.sh` prüft das |
 | `FileNotFoundError` mit `data/smoltalk` | SmolTalk fehlt | Download-Befehl aus dem Job-Log, siehe oben |
 | `RuntimeError: Parquet input requires PyArrow` | PyArrow fehlt in der `.venv` | `uv pip install --python .venv/bin/python pyarrow` |
+| `UserWarning: Failed to initialize NumPy: No module named 'numpy'` | Die Umgebung auf dem Cluster hat absichtlich kein NumPy, torch weist beim Start darauf hin | nichts tun, Tokenisieren, Training und W&B brauchen kein NumPy |
 | W&B bricht ab, weil kein API-Key da ist | kein Login auf dem Cluster | `uv run wandb login --verify` oder `export WANDB_MODE=disabled` |
 | `API key verification failed` bei `wandb login` | Key nicht richtig eingefügt. Er steht trotzdem in `~/.netrc`, ein zweites `wandb login` hält ihn deshalb für gültig. | `uv run wandb login --relogin --verify`, den Key genau einmal einfügen |
+| `Run initialization has timed out after 90.0 sec.` | Der Job startet W&B online, und der Rechenknoten kommt gerade nicht ins Internet | `export WANDB_MODE=offline`, Job neu abschicken |
 | `The NVIDIA driver on your system is too old` | Treiber kann kein CUDA 13 | Job 1 zeigt den Treiber, Timo entscheidet über einen anderen CUDA-Index (README, Abschnitt „Versionen“) |
 | `Disk quota exceeded` | Home-Verzeichnis voll, oder im Workspace ist die Grenze der Hochschule auf BeeGFS erreicht | `uv cache clean`, alte Checkpoints löschen. Die Grenze der Hochschule kann man nicht abfragen, dann den DACHS-Support fragen. |
 | `du -sh` zeigt weniger, als die Dateien groß sind | `du` zählt den belegten Platz, und der ist auf BeeGFS kleiner | kein Fehler, `du -sh --apparent-size` zeigt die echte Größe |

@@ -238,7 +238,18 @@ Der Run liegt im Projekt [`SOTA_2`](https://wandb.ai/hochschule-offenburg/SOTA_2
 
 **Wie oft:** zweimal am Tag reicht, morgens und abends, je fünf Minuten. Bei einem Absturz kommt eine Mail an die Person, die abgeschickt hat. `squeue` bitte nicht in einer Schleife oder mit `watch` aufrufen, das verbietet der Cluster.
 
-**Ohne Internet auf den Rechenknoten** (`WANDB_MODE=offline`): W&B zeigt erst nach dem Job etwas. Bis dahin steht alles Wichtige im Log, und das liegt im Klon der Person, die abgeschickt hat. Sie schaut zweimal am Tag hinein und schreibt den Stand in die Gruppe. Nach dem Job lädt sie die Daten hoch, auf dem Login-Knoten in ihrem Klon:
+**Ohne Internet auf den Rechenknoten** (`WANDB_MODE=offline`): Der Job schreibt die W&B-Daten nach `wandb/` im Klon der Person, die abgeschickt hat. Der Login-Knoten kommt ins Internet und sieht denselben Ordner. Von dort kann ein Live-Sync die Daten hochladen, während der Job läuft. Die Person startet ihn, sobald der Job läuft, auf dem Login-Knoten in ihrem Klon:
+
+```bash
+run=$(ls -td wandb/offline-run-* | head -n 1)
+nohup env WANDB_MODE=online .venv/bin/wandb beta sync --live --yes "$run" > logs/wandb-live.log 2>&1 &
+```
+
+- Dann sehen alle die Kurven wie gewohnt in W&B. Ausprobiert ist das noch nicht, Stand 20.12.2026.
+- Jeder Job der Kette legt einen eigenen Ordner an. Der Live-Sync muss deshalb für jeden Job neu gestartet werden.
+- Stürzt der Job ab, kann der Live-Sync hängen bleiben. Dann beendet ihn `pkill -f "wandb beta sync"`.
+
+Ohne Live-Sync zeigt W&B erst nach dem Job etwas. Bis dahin steht alles Wichtige im Log `logs/sota2-pretrain-<Job-ID>.out`. Bei jeder Validierung, alle 1000 Schritte, kommt dort eine Zeile mit Schritt, Tokens, Zug- und Validierungs-Loss, Tokens/s und Restzeit. Auf dem bwUniCluster ist das etwa alle 45 Minuten, auf DACHS nur alle zwei bis drei Stunden. Dazwischen zeigt `ls -l "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"`, dass der Job lebt, denn die Datei wird alle 30 Minuten neu geschrieben. Die Person schaut zweimal am Tag hinein und schreibt den Stand in die Gruppe. Nach dem Job lädt sie die Daten hoch, auf dem Login-Knoten in ihrem Klon:
 
 ```bash
 WANDB_MODE=online .venv/bin/wandb sync wandb/offline-run-*
@@ -272,7 +283,7 @@ Die Zahlen hier sind Faustregeln.
 | `train/grad_norm` steigt über Stunden stetig an | oft der Vorbote eines Loss-Sprungs | beobachten, beim nächsten Blick in der Gruppe ansprechen |
 | `val/loss` steigt, während `train/loss` fällt | sollte bei einem Durchgang nie passieren, eher ein Fehler in den Daten | anhalten (2.6) und in der Gruppe melden |
 | Tokens/s mehr als 20 % unter dem Wert der ersten Stunde, länger als eine Stunde | ein langsamer Knoten oder ein überlastetes Dateisystem | anhalten und fortsetzen (2.6), dann bekommt der Job oft andere Knoten |
-| Seit über einer Stunde kein neuer Punkt in W&B (offline: seit über zwei Stunden keine neue Zeile im Log), aber `squeue` zeigt den Job als `R` | der Job hängt | Die Person, die abgeschickt hat, löscht ihn mit `scancel <Job-ID>` und schickt neu ab (2.5). Verloren sind höchstens 30 Minuten. |
+| Seit über einer Stunde kein neuer Punkt in W&B (offline ohne Live-Sync: `last.pt` seit über einer Stunde nicht neu geschrieben), aber `squeue` zeigt den Job als `R` | der Job hängt | Die Person, die abgeschickt hat, löscht ihn mit `scancel <Job-ID>` und schickt neu ab (2.5). Verloren sind höchstens 30 Minuten. |
 | Der Job wartet länger als einen Tag (`PD`) | der Cluster ist voll | in der Gruppe besprechen. Die Person, die abgeschickt hat, kann ihn mit `scancel <Job-ID>` löschen und mit `--nodes=1` statt `--nodes=2` neu abschicken. Dann startet er eher, braucht aber doppelt so lange. |
 | Mail, dass der Workspace in 7 Tagen abläuft | Workspace läuft ab | die Person mit dem Workspace verlängert (Abschnitt 1) |
 | Die Restzeit im Log ist länger als die Zeit, die wir noch haben | das Budget passt nicht | früher beenden (2.7) |
@@ -300,6 +311,8 @@ sbatch --nodes=2 slurm/check.sbatch
 ```
 
 Der erste zeigt wie in Abschnitt 0 in der Zeile `internet`, ob die Rechenknoten ins Internet kommen. Der zweite prüft das Netz zwischen zwei Knoten. In seinem Log steht `all_reduce über 2 Prozesse: 3 (erwartet 3)`, und in einer der Zeilen mit `NCCL INFO` steht `Using network IB`. Steht dort `Using network Socket`, läuft NCCL über Ethernet statt über InfiniBand, und der Hauptlauf würde deutlich langsamer. Dann vor dem Start in der Gruppe melden.
+
+Am 20.12.2026 lief beides durch: L40S mit bf16 und Flash Attention, und zwischen zwei Knoten `Using network IB`. Das Internet auf den Rechenknoten ist aber unzuverlässig. Derselbe Knoten meldete erst `api.wandb.ai nein` und kurz danach `ja`. Startet ein Job W&B online und bekommt keine Verbindung, bricht er nach spätestens 90 Sekunden ab. Auf DACHS kommt deshalb immer `export WANDB_MODE=offline` in die `~/.bashrc`, vor dem ersten `sbatch`, und es gilt der Offline-Fall in Abschnitt 3. `sbatch` übernimmt die Variablen beim Abschicken. Jobs, die schon vorher abgeschickt wurden und noch warten, starten W&B also online. Sie müssen mit `scancel <Job-ID>` gelöscht und neu abgeschickt werden.
 
 ### Zu Abschnitt 1: Workspace
 
