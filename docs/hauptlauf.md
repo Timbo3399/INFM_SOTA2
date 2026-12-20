@@ -1,6 +1,6 @@
 # Hauptlauf auf dem bwUniCluster
 
-Diese Anleitung führt durch den Hauptlauf aus Woche 10: Workspace einrichten, Lauf starten, Lauf beobachten. Warum alles so gebaut ist, steht im [Entwurf](plans/2026-12-19-hauptlauf-design.md).
+Diese Anleitung führt durch den Hauptlauf aus Woche 10: Workspace einrichten, Lauf starten, Lauf beobachten. Warum alles so gebaut ist, steht im [Entwurf](plans/2026-12-19-hauptlauf-design.md). Läuft der Hauptlauf auf DACHS, weil der bwUniCluster länger nicht geht, gilt zusätzlich [Abschnitt 4](#4-auf-dachs).
 
 Grundregel für die Gruppe: Wer zuerst kann, macht den nächsten Schritt. Vor dem Starten oder Anhalten des Hauptlaufs sagt man kurz in der Gruppe Bescheid. Es darf immer nur eine Kette laufen.
 
@@ -170,12 +170,7 @@ sbatch --nodes=2 --mail-user="$SOTA2_MAIL" slurm/pretrain.sbatch --config config
 
 Ab jetzt läuft die Kette allein. Geschätzt braucht der Lauf mit 2 Knoten rund 28 Stunden, also wahrscheinlich nur einen Job. Dauert es länger als 72 Stunden, startet der nächste Job von selbst und macht beim letzten Stand weiter.
 
-**Ausweichen auf DACHS**, nur wenn der bwUniCluster länger nicht geht: DACHS sieht den Workspace des bwUniClusters nicht. Daten und `last.pt` müssen dort erst in einen eigenen Workspace kopiert oder neu erzeugt werden. DACHS hat keine CPU-Partition, das Tokenisieren läuft dann mit `--partition=gpu1 --gres=gpu:1 --cpus-per-task=16 --mem=64G`. Der Lauf selbst, mit 8 Knoten zu je einer L40S:
-
-```bash
-sbatch --partition=gpu1 --nodes=8 --gres=gpu:1 --cpus-per-task=16 --mem=64G --mail-user="$SOTA2_MAIL" \
-  slurm/pretrain.sbatch --config configs/hauptlauf.toml --micro-batch-size 4
-```
+**Auf DACHS** sieht der Befehl anders aus, siehe [Abschnitt 4](#4-auf-dachs).
 
 ### 2.6 Anhalten und fortsetzen
 
@@ -277,3 +272,86 @@ Die Zahlen hier sind Faustregeln.
 | Die Restzeit im Log ist länger als die Zeit, die wir noch haben | das Budget passt nicht | früher beenden (2.7) |
 
 Nach einem Absturz macht ein neu abgeschickter Job immer beim letzten Stand weiter, der höchstens 30 Minuten alt ist. Neu abschicken schadet also nie, wenn kein anderer Job an dem Lauf rechnet oder wartet, `squeue --name=sota2-pretrain` also leer ist.
+
+## 4. Auf DACHS
+
+DACHS ist nur zum Ausweichen da, wenn der bwUniCluster länger nicht geht. Die Abschnitte oben gelten auch dort, mit den Abweichungen hier. Es darf trotzdem nur eine Kette laufen, auf beiden Clustern zusammen.
+
+Wir nutzen die Partition `gpu1`: 45 Knoten mit je einer L40S (48 GB), 48 Kernen und 384 GB Hauptspeicher. Ein Job darf bis zu 16 Knoten und 72 Stunden nutzen. Ohne `--mem` bekommt ein Job nur 5 GB Hauptspeicher, deshalb steht `--mem` in jedem Befehl unten. Werktags von 8 bis 20 Uhr hält der JupyterHub 4 Knoten fest.
+
+DACHS und der bwUniCluster sehen den Workspace des anderen nicht. Zieht der Lauf mitten drin um, kommen `last.pt` und alle Token-Dateien unverändert mit, unter denselben Namen in `$SOTA2_CHECKPOINT_DIR/hauptlauf` und `$SOTA2_DATA_DIR/tokens/fineweb-edu`. Danach macht er mit dem Befehl des neuen Clusters weiter.
+
+### Zu Abschnitt 0: Konto und Prüf-Jobs
+
+Konto und Login wie in [dachs.md](dachs.md): in bwIDM den Dienst DACHS registrieren, dann `ssh of_<HSO-Kürzel>@dachs-login.hs-esslingen.de`. Die Prüf-Jobs brauchen keine Partition, `gpu1` ist voreingestellt:
+
+```bash
+sbatch slurm/check.sbatch
+```
+
+```bash
+sbatch --nodes=2 slurm/check.sbatch
+```
+
+Der erste zeigt wie in Abschnitt 0 in der Zeile `internet`, ob die Rechenknoten ins Internet kommen. Der zweite prüft das Netz zwischen zwei Knoten. In seinem Log steht `all_reduce über 2 Prozesse: 3 (erwartet 3)`, und in einer der Zeilen mit `NCCL INFO` steht `Using network IB`. Steht dort `Using network Socket`, läuft NCCL über Ethernet statt über InfiniBand, und der Hauptlauf würde deutlich langsamer. Dann vor dem Start in der Gruppe melden.
+
+### Zu Abschnitt 1: Workspace
+
+Die Befehle sind dieselben. Zwei Dinge nennt das Wiki für DACHS nicht, sie zeigen sich erst beim Einrichten:
+
+- Erlaubt DACHS keine 60 Tage, sagt `ws_allocate` das und nennt die Höchstdauer. `ws_list` zeigt, bis wann der Workspace läuft und wie oft er sich noch verlängern lässt.
+- Meldet `setfacl` `Operation not supported`, kann nur die Person mit dem Workspace hineinschreiben. Dann startet, hält an und setzt fort nur sie, und die anderen verfolgen den Lauf in W&B.
+
+Gebraucht werden rund 250 GB: 129 GB Parquet, 90 GB Tokens und `last.pt` beim Sichern zweimal.
+
+### Zu 2.3: Tokenisieren
+
+DACHS hat keine CPU-Partition. Der Job läuft deshalb auf einem GPU-Knoten und nimmt alle 48 Kerne. Er bekommt mehr Zeit, weil weniger Dateien gleichzeitig dran sind als mit 96 Kernen:
+
+```bash
+sbatch --partition=gpu1 --gres=gpu:1 --cpus-per-task=48 --mem=256G --time=12:00:00 slurm/prepare-tokens.sbatch \
+  --train "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT/00[0-5]_*.parquet" \
+  --val "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT/013_00009.parquet" \
+  --out "$SOTA2_DATA_DIR/tokens/fineweb-edu"
+```
+
+### Zu 2.4: Kette testen
+
+```bash
+SOTA2_STOP_MINUTES=5 sbatch --partition=gpu1 --nodes=1 --gres=gpu:1 --cpus-per-task=16 --mem=64G --time=00:15:00 \
+  --mail-user="$SOTA2_MAIL" slurm/pretrain.sbatch --config configs/smoke-pretrain.toml
+```
+
+Der Rest wie in 2.4.
+
+### Zu 2.5 bis 2.7: Hauptlauf abschicken, fortsetzen, früher beenden
+
+Mit 8 Knoten und kleineren Micro-Batches, weil die L40S nur 48 GB hat:
+
+```bash
+sbatch --partition=gpu1 --nodes=8 --gres=gpu:1 --cpus-per-task=16 --mem=64G --mail-user="$SOTA2_MAIL" \
+  slurm/pretrain.sbatch --config configs/hauptlauf.toml --micro-batch-size 4
+```
+
+- Dieser Befehl ersetzt auf DACHS den aus 2.5, auch beim Fortsetzen (2.6) und beim früheren Beenden (2.7, dann mit `--tokens …` am Ende).
+- `--micro-batch-size 4` muss bei jedem Abschicken dabei sein, sonst nimmt der Lauf die 8 aus der Config. Die Kette gibt die Option von selbst an ihre Nachfolger weiter.
+- Bricht der Job mit `OutOfMemoryError` ab, mit `--micro-batch-size 2` statt 4 neu abschicken.
+- Gerechnet, nicht gemessen: Mit 8 Knoten schafft DACHS rund 0,35 bis 0,5 Mrd. Tokens pro Stunde. 40 Mrd. Tokens dauern dann 80 bis 115 Stunden, also zwei Jobs der Kette. Mit `--nodes=16` geht es fast doppelt so schnell, so viele freie Knoten gibt es aber seltener.
+- Wartet der Job länger als einen Tag, mit `--nodes=4` statt 8 neu abschicken.
+
+### Zu 2.8: Nach dem Hauptlauf
+
+Sichern wie dort, nur vom Login-Knoten von DACHS. Jedes `scp` fragt nach OTP und Service-Passwort:
+
+```bash
+scp of_<HSO-Kürzel>@dachs-login.hs-esslingen.de:<Pfad>/checkpoints/hauptlauf/last.pt .
+```
+
+`slurm/train_instruct.sbatch` ist schon auf DACHS eingestellt, mit einer GPU und 64 GB pro Knoten. Die 32 Gespräche pro Schritt teilen sich auf die GPUs auf, mit 8 Knoten sind es 4 pro GPU wie im Pre-Training. Das Instruct-Tuning kann nicht fortsetzen, deshalb bekommt es die vollen 72 Stunden:
+
+```bash
+sbatch --nodes=8 --time=72:00:00 slurm/train_instruct.sbatch \
+  --config configs/instruct-hauptlauf.toml --init "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"
+```
+
+Das Ergebnis heißt dann `instruct-hauptlauf-gpus8.pth` und liegt direkt in `$SOTA2_CHECKPOINT_DIR`.
