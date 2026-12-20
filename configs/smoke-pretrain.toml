@@ -4,7 +4,7 @@ seed = 1234
 model_class = "GPTModelV3"
 
 [data]
-tokens = "tokens/fineweb-edu"   # relativ zum Datenordner
+tokens = "tokens/hauptlauf"   # relativ zum Datenordner, dieselben Tokens wie der Hauptlauf
 seq_len = 512
 
 [model]

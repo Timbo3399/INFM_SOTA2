@@ -1,5 +1,7 @@
+import io
 import tempfile
 from array import array
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import TestCase
 
@@ -88,6 +90,46 @@ class TokensTest(TestCase):
                     str(self.out),
                 ]
             )
+
+    def test_train_takes_several_patterns(self):
+        # FineWeb-Edu und DCLM liegen in verschiedenen Ordnern
+        (self.src / "dclm").mkdir()
+        write_parquet(self.src / "dclm" / "b.parquet", ["def"])
+        main(
+            [
+                "--train",
+                str(self.src / "a*.parquet"),
+                str(self.src / "dclm" / "*.parquet"),
+                "--val",
+                str(self.src / "v.parquet"),
+                "--out",
+                str(self.out),
+                "--workers",
+                "1",
+            ]
+        )
+        self.assertEqual(
+            sorted(p.name for p in self.out.iterdir()), ["a.bin", "b.bin", "val.bin"]
+        )
+
+    def test_every_pattern_must_match(self):
+        # Ein Tippfehler im DCLM-Muster darf nicht still nur FineWeb-Edu tokenisieren
+        missing = str(self.src / "dclm" / "*.parquet")
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit):
+            main(
+                [
+                    "--train",
+                    str(self.src / "a*.parquet"),
+                    missing,
+                    "--val",
+                    str(self.src / "v.parquet"),
+                    "--out",
+                    str(self.out),
+                ]
+            )
+        self.assertIn(f"No files match {missing}", stderr.getvalue())
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_windows_stay_inside_one_file(self):
         write_bin(self.out / "a.bin", range(0, 11))

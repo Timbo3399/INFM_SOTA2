@@ -112,33 +112,37 @@ bash slurm/setup.sh
 
 ### 2.2 Daten laden
 
-Das passiert einmal für alle, auf dem Login-Knoten. Die 60 Trainingsdateien sind 129 GB groß, dazu kommt eine Datei für die Validierung:
+Das passiert einmal für alle, auf dem Login-Knoten. Trainiert wird auf FineWeb-Edu und DCLM im Verhältnis 60 zu 40, warum, steht im [Entwurf](plans/2026-12-19-hauptlauf-design.md#2-daten). Die 40 Trainingsdateien aus FineWeb-Edu sind 86 GB groß, die 20 aus DCLM 63 GB. Dazu kommt eine Datei aus FineWeb-Edu für die Validierung:
 
 ```bash
 .venv/bin/hf download HuggingFaceFW/fineweb-edu --repo-type dataset \
-  --include "sample/100BT/00[0-5]_*.parquet" --local-dir "$SOTA2_DATA_DIR/fineweb-edu"
+  --include "sample/100BT/00[0-3]_*.parquet" --local-dir "$SOTA2_DATA_DIR/fineweb-edu"
 .venv/bin/hf download HuggingFaceFW/fineweb-edu --repo-type dataset \
   --include "sample/100BT/013_00009.parquet" --local-dir "$SOTA2_DATA_DIR/fineweb-edu"
+.venv/bin/hf download HuggingFaceFW/dclm_100BT-shuffled --repo-type dataset \
+  --include "data/train-000[01]?-of-00100.parquet" --local-dir "$SOTA2_DATA_DIR/dclm"
 ```
 
-Bricht die Verbindung ab, denselben Befehl noch einmal ausführen. Fertige Dateien werden übersprungen. Prüfen: `ls "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT" | wc -l` zeigt `61`.
+Bricht die Verbindung ab, denselben Befehl noch einmal ausführen. Fertige Dateien werden übersprungen. Prüfen: `ls "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT" | wc -l` zeigt `41`, `ls "$SOTA2_DATA_DIR/dclm/data" | wc -l` zeigt `20`.
 
 ### 2.3 Tokenisieren
 
-Auch das passiert einmal für alle, als CPU-Job, geschätzt in 1 bis 2 Stunden:
+Auch das passiert einmal für alle, als CPU-Job, geschätzt in 1 bis 2 Stunden. Ein Job tokenisiert beide Quellen in denselben Ordner:
 
 ```bash
 sbatch slurm/prepare-tokens.sbatch \
-  --train "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT/00[0-5]_*.parquet" \
+  --train "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT/00[0-3]_*.parquet" \
+          "$SOTA2_DATA_DIR/dclm/data/train-000[01]?-of-00100.parquet" \
   --val "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT/013_00009.parquet" \
-  --out "$SOTA2_DATA_DIR/tokens/fineweb-edu"
+  --out "$SOTA2_DATA_DIR/tokens/hauptlauf"
 ```
 
 - `squeue -u $USER` zeigt den Job, `logs/sota2-prepare-<Job-ID>.out` den Fortschritt.
-- Fertig ist es, wenn `ls "$SOTA2_DATA_DIR/tokens/fineweb-edu"` 61 Dateien mit der Endung `.bin` zeigt, darunter `val.bin`. `du -sh "$SOTA2_DATA_DIR/tokens/fineweb-edu"` gibt rund 90 GB an.
+- Fertig ist es, wenn `ls "$SOTA2_DATA_DIR/tokens/hauptlauf"` 61 Dateien mit der Endung `.bin` zeigt: 40 aus FineWeb-Edu, 20 aus DCLM (`train-…`) und `val.bin`. `du -sh "$SOTA2_DATA_DIR/tokens/hauptlauf"` gibt rund 100 GB an.
 - Bricht der Job ab, schickt man ihn einfach noch einmal ab. Fertige Dateien werden übersprungen.
+- Erst danach den Hauptlauf starten. Der erste Start mischt alle Dateien, die dann im Ordner liegen. DCLM-Dateien, die erst später dazukommen, kämen erst ganz am Ende dran statt gemischt.
 
-Bestehende Token-Dateien müssen unverändert bleiben. Für ein größeres Budget kann man während einer Pause weitere Trainingsdateien hinzufügen. Beim Fortsetzen mischt das Training deren Fenster separat und hängt sie an die bisherige Reihenfolge an.
+Bestehende Token-Dateien müssen unverändert bleiben. Für ein größeres Budget kann man während einer Pause weitere Trainingsdateien hinzufügen, aus beiden Quellen im Verhältnis 60 zu 40. Beim Fortsetzen mischt das Training deren Fenster separat und hängt sie an die bisherige Reihenfolge an.
 
 ### 2.4 Kette testen
 
@@ -208,17 +212,17 @@ Das Training verwendet nur vollständige globale Batches. Das neue Budget steht 
    scp of_<HSO-Kürzel>@uc3.scc.kit.edu:<Pfad>/checkpoints/hauptlauf/last.pt .
    ```
 
-3. **Instruct-Tuning:** SmolTalk einmal auf dem Login-Knoten laden, dann abschicken:
+3. **Instruct-Tuning:** smol-smoltalk einmal auf dem Login-Knoten laden, dann abschicken:
 
    ```bash
-   .venv/bin/hf download HuggingFaceTB/smoltalk --repo-type dataset \
-     --include "data/all/*" --local-dir "$SOTA2_DATA_DIR/smoltalk"
+   .venv/bin/hf download HuggingFaceTB/smol-smoltalk --repo-type dataset \
+     --include "data/*" --local-dir "$SOTA2_DATA_DIR/smol-smoltalk"
 
-   sbatch --partition=gpu_h100 --gres=gpu:4 --mem=400G --time=24:00:00 slurm/train_instruct.sbatch \
+   sbatch --partition=gpu_h100 --gres=gpu:4 --mem=200G --time=24:00:00 slurm/train_instruct.sbatch \
      --config configs/instruct-hauptlauf.toml --init "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"
    ```
 
-   Das Skript fordert 64 GB Hauptspeicher an, gedacht für DACHS mit einer GPU pro Knoten. Hier hält jeder der 4 Prozesse ganz SmolTalk im Speicher, an einer der neun Dateien gemessen und hochgerechnet rund 50 GB. Deshalb `--mem=400G`, ein Knoten hat 768 GB. Das Instruct-Tuning kann nicht fortsetzen, deshalb die großzügige Zeit.
+   smol-smoltalk ist die Teilmenge von SmolTalk, die Hugging Face für seine kleinen Modelle nimmt, siehe [Entwurf](plans/2026-12-19-hauptlauf-design.md#6-instruct-tuning-ab-eigenem-checkpoint). Das Skript fordert 64 GB Hauptspeicher an, gedacht für DACHS mit einer GPU pro Knoten. Hier hält jeder der 4 Prozesse ganz smol-smoltalk im Speicher, an einer der vier Dateien gemessen und hochgerechnet rund 22 GB. Deshalb `--mem=200G`, ein Knoten hat 768 GB. Das Instruct-Tuning kann nicht fortsetzen, deshalb die großzügige Zeit.
 
 4. **Sichern:** Das Ergebnis des Instruct-Tunings heißt `instruct-hauptlauf-gpus4.pth`. Es liegt direkt in `$SOTA2_CHECKPOINT_DIR`, nicht in `hauptlauf/`. Auf dem eigenen Rechner holen:
 
@@ -243,7 +247,7 @@ WANDB_MODE=online .venv/bin/wandb sync wandb/offline-run-*
 | Kurve | normal |
 |---|---|
 | `train/loss` | beginnt bei rund 10,8, fällt in den ersten paar hundert Schritten steil, dann langsam weiter. Kleine Zacken, die nach einigen hundert Schritten wieder weg sind, sind normal. |
-| `val/loss` | liegt nah am Zug-Loss und fällt mit ihm. Jeder Text kommt nur einmal vor, deshalb laufen beide nicht auseinander. |
+| `val/loss` | fällt mit dem Zug-Loss. Die Validierung ist nur FineWeb-Edu, das Training zu 40 % DCLM, deshalb kann ein gleichbleibender Abstand zwischen beiden liegen. Jeder Text kommt nur einmal vor, deshalb laufen beide nicht auseinander. |
 | `train/lr` | steigt in den ersten 2000 Schritten auf 3e-4, bleibt dann gleich und fällt in den letzten 20 % der Schritte gerade auf 3e-5 |
 | `train/grad_norm` | meist unter 1, einzelne Spitzen sind normal. In den ersten paar hundert Schritten liegt die Norm oft über 1, auch das ist normal. |
 | `throughput/tokens_per_second` | eine flache Linie; der Wert aus der ersten Stunde ist der Vergleich |
@@ -279,7 +283,7 @@ DACHS ist nur zum Ausweichen da, wenn der bwUniCluster länger nicht geht. Die A
 
 Wir nutzen die Partition `gpu1`: 45 Knoten mit je einer L40S (48 GB), 48 Kernen und 384 GB Hauptspeicher. Ein Job darf bis zu 16 Knoten und 72 Stunden nutzen. Ohne `--mem` bekommt ein Job nur 5 GB Hauptspeicher, deshalb steht `--mem` in jedem Befehl unten. Werktags von 8 bis 20 Uhr hält der JupyterHub 4 Knoten fest.
 
-DACHS und der bwUniCluster sehen den Workspace des anderen nicht. Zieht der Lauf mitten drin um, kommen `last.pt` und alle Token-Dateien unverändert mit, unter denselben Namen in `$SOTA2_CHECKPOINT_DIR/hauptlauf` und `$SOTA2_DATA_DIR/tokens/fineweb-edu`. Danach macht er mit dem Befehl des neuen Clusters weiter.
+DACHS und der bwUniCluster sehen den Workspace des anderen nicht. Zieht der Lauf mitten drin um, kommen `last.pt` und alle Token-Dateien unverändert mit, unter denselben Namen in `$SOTA2_CHECKPOINT_DIR/hauptlauf` und `$SOTA2_DATA_DIR/tokens/hauptlauf`. Danach macht er mit dem Befehl des neuen Clusters weiter.
 
 ### Zu Abschnitt 0: Konto und Prüf-Jobs
 
@@ -302,7 +306,7 @@ Die Befehle sind dieselben. Zwei Dinge nennt das Wiki für DACHS nicht, sie zeig
 - Erlaubt DACHS keine 60 Tage, sagt `ws_allocate` das und nennt die Höchstdauer. `ws_list` zeigt, bis wann der Workspace läuft und wie oft er sich noch verlängern lässt.
 - Meldet `setfacl` `Operation not supported`, kann nur die Person mit dem Workspace hineinschreiben. Dann startet, hält an und setzt fort nur sie, und die anderen verfolgen den Lauf in W&B.
 
-Gebraucht werden rund 250 GB: 129 GB Parquet, 90 GB Tokens und `last.pt` beim Sichern zweimal.
+Gebraucht werden rund 280 GB: 149 GB Parquet, 100 GB Tokens und `last.pt` beim Sichern zweimal.
 
 ### Zu 2.3: Tokenisieren
 
@@ -310,9 +314,10 @@ DACHS hat keine CPU-Partition. Der Job läuft deshalb auf einem GPU-Knoten und n
 
 ```bash
 sbatch --partition=gpu1 --gres=gpu:1 --cpus-per-task=48 --mem=256G --time=12:00:00 slurm/prepare-tokens.sbatch \
-  --train "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT/00[0-5]_*.parquet" \
+  --train "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT/00[0-3]_*.parquet" \
+          "$SOTA2_DATA_DIR/dclm/data/train-000[01]?-of-00100.parquet" \
   --val "$SOTA2_DATA_DIR/fineweb-edu/sample/100BT/013_00009.parquet" \
-  --out "$SOTA2_DATA_DIR/tokens/fineweb-edu"
+  --out "$SOTA2_DATA_DIR/tokens/hauptlauf"
 ```
 
 ### Zu 2.4: Kette testen
@@ -347,10 +352,10 @@ Sichern wie dort, nur vom Login-Knoten von DACHS. Jedes `scp` fragt nach OTP und
 scp of_<HSO-Kürzel>@dachs-login.hs-esslingen.de:<Pfad>/checkpoints/hauptlauf/last.pt .
 ```
 
-`slurm/train_instruct.sbatch` ist schon auf DACHS eingestellt, mit einer GPU pro Knoten. Die 32 Gespräche pro Schritt teilen sich auf die GPUs auf, mit 8 Knoten sind es 4 pro GPU wie im Pre-Training. Jeder Prozess hält ganz SmolTalk im Speicher, rund 50 GB, deshalb `--mem=128G` statt der 64 GB aus dem Skript. Gerechnet, nicht gemessen, dauert das Instruct-Tuning rund einen halben Tag. Es kann nicht fortsetzen, deshalb bekommt es trotzdem die vollen 72 Stunden:
+`slurm/train_instruct.sbatch` ist schon auf DACHS eingestellt, mit einer GPU pro Knoten. Die 32 Gespräche pro Schritt teilen sich auf die GPUs auf, mit 8 Knoten sind es 4 pro GPU wie im Pre-Training. Jeder Prozess hält ganz smol-smoltalk im Speicher, rund 22 GB, dafür reichen 64 GB. Gerechnet, nicht gemessen, dauert das Instruct-Tuning rund 5 Stunden. Es kann nicht fortsetzen, deshalb bekommt es trotzdem 24 Stunden:
 
 ```bash
-sbatch --nodes=8 --mem=128G --time=72:00:00 slurm/train_instruct.sbatch \
+sbatch --nodes=8 --mem=64G --time=24:00:00 slurm/train_instruct.sbatch \
   --config configs/instruct-hauptlauf.toml --init "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"
 ```
 

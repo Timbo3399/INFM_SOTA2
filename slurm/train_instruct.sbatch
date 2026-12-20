@@ -64,6 +64,7 @@ Prüfung fehlgeschlagen. Auf dem Login-Knoten im eigenen Klon:
   uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk --repo-type dataset --include "data/all/*" --local-dir data/smoltalk
 
 Für den Warmstart zusätzlich data/gpt2-small-124M.pth laden, siehe docs/instruct-quickstart.md.
+Für configs/instruct-hauptlauf.toml stattdessen smol-smoltalk laden, siehe docs/hauptlauf.md (2.8).
 Danach erneut abschicken: sbatch slurm/train_instruct.sbatch
 EOF
   exit 1

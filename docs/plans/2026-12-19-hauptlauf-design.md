@@ -1,6 +1,6 @@
 # Hauptlauf über die Ferien: Entwurf
 
-Stand: dritte Fassung vom 19.12.2026, von der Gruppe freigegeben. Umgesetzt wird nach dem [Umsetzungsplan](2026-12-19-hauptlauf-plan.md). Ausgangsstand ist `main` bei Commit `aee6aeb`. Die Anleitung für die Gruppe steht in [docs/hauptlauf.md](../hauptlauf.md).
+Stand: dritte Fassung vom 19.12.2026, von der Gruppe freigegeben. Am 20.12.2026 geändert: DCLM kommt zu FineWeb-Edu dazu, das Instruct-Tuning nimmt smol-smoltalk statt SmolTalk. Umgesetzt wird nach dem [Umsetzungsplan](2026-12-19-hauptlauf-plan.md). Ausgangsstand ist `main` bei Commit `aee6aeb`. Die Anleitung für die Gruppe steht in [docs/hauptlauf.md](../hauptlauf.md).
 
 ## Warum
 
@@ -12,7 +12,7 @@ Woche 10 verlangt den Hauptlauf mit eigener Architektur: Pre-Training, Instruct-
 |---|---|
 | Architektur und Größe | fester Qwen3-Block, rund 1 Mrd. Parameter, eine Config |
 | Ablation und Gegenprobe | keine; die Unit-Tests prüfen die Bausteine |
-| Daten | nur FineWeb-Edu |
+| Daten | FineWeb-Edu und DCLM im Verhältnis 60 zu 40 wie bei SmolLM2; nur Datensätze, die ohne Lizenz zum Akzeptieren und ohne Freischaltung laden |
 | Wo | bwUniCluster, 2 Knoten mit je 4 H100; DACHS nur zum Ausweichen |
 | Budget | 40 Mrd. Tokens; wird die Zeit knapp, senkt jemand das Budget. Der Abfall beginnt dann sofort, solange das neue Budget höchstens das 1,25-Fache der gesehenen Tokens ist, sonst bei 80 % des neuen Budgets |
 | Ablage | ein gemeinsamer Workspace auf dem bwUniCluster |
@@ -29,7 +29,7 @@ Ziele:
 - Ein `sbatch`-Befehl startet den Hauptlauf. Er läuft über einen oder mehrere 72-Stunden-Jobs, bis das Token-Budget erreicht ist.
 - Jede Person aus der Gruppe kann den Lauf anhalten, fortsetzen und den letzten Stand laden.
 - Reicht die Cluster-Zeit nicht, lässt sich der Lauf früher sauber beenden.
-- Instruct-Tuning auf SmolTalk ab unserem eigenen Checkpoint.
+- Instruct-Tuning auf smol-smoltalk ab unserem eigenen Checkpoint.
 - Alles ist vorher lokal auf der CPU getestet, auch Pause und Fortsetzen.
 
 Nicht dabei:
@@ -86,18 +86,21 @@ Der Hauptlauf hat 36 Layer, Breite 1536, 12 Q- und 4 KV-Köpfe mit Breite 128 un
 ### 2. Daten
 
 1. **Laden** auf dem Login-Knoten mit `hf download` aus `huggingface-hub`, ohne neuen Code:
-   - fürs Training die 60 Dateien `sample/100BT/00[0-5]_*.parquet` aus FineWeb-Edu, je rund 2,15 GB, zusammen 129 GB und rund 45 Mrd. Tokens
-   - für die Validierung die Datei `sample/100BT/013_00009.parquet`
+   - fürs Training die 40 Dateien `sample/100BT/00[0-3]_*.parquet` aus FineWeb-Edu, je rund 2,15 GB, zusammen 86 GB und rund 30 Mrd. Tokens
+   - dazu die 20 Dateien `data/train-000[01]?-of-00100.parquet` aus `HuggingFaceFW/dclm_100BT-shuffled`, je rund 3,2 GB, zusammen 63 GB und rund 21 Mrd. Tokens. Die Dokumente dort sind schon gemischt, die ersten 20 Dateien sind also eine Zufallsauswahl.
+   - für die Validierung die Datei `sample/100BT/013_00009.parquet` aus FineWeb-Edu
 
-   Soll das Budget später wachsen, lädt man weitere Dateien (`00[6-9]_*`, `01[0-2]_*`) und tokenisiert erneut.
-2. **Tokenisieren** mit dem neuen Befehl `python -m infm_sota2 prepare-tokens --train <Glob> --val <Datei> --out <Ordner>`. Er läuft als CPU-Job über `slurm/prepare-tokens.sbatch` auf der Partition `cpu`.
+   Das sind rund 50 Mrd. Tokens, 60 % FineWeb-Edu und 40 % DCLM. Das Budget von 40 Mrd. Tokens nimmt daraus zufällige Fenster. Das Verhältnis kommt von SmolLM2 ([Paper](https://arxiv.org/abs/2502.02737), Tabelle 1, Modelle mit 1,7 Mrd. Parametern und je 350 Mrd. Tokens): Gegenüber FineWeb-Edu allein verlor die Mischung wenig Schulwissen (MMLU 37,0 statt 37,5, ARC 56,0 statt 57,5) und gewann Alltagswissen (HellaSwag 62,2 statt 60,1, CommonsenseQA 38,5 statt 36,2). DCLM wurde mit einem Klassifikator ausgewählt, der auf Instruktionsdaten und Antworten aus r/ExplainLikeImFive trainiert ist, und enthält deshalb mehr Frage-Antwort-Text. Beide Datensätze laden ohne Anmeldung und stehen unter ODC-By.
+
+   Soll das Budget später wachsen, lädt man weitere Dateien aus beiden Quellen im selben Verhältnis und tokenisiert erneut.
+2. **Tokenisieren** mit dem neuen Befehl `python -m infm_sota2 prepare-tokens --train <Glob> [<Glob> …] --val <Datei> --out <Ordner>`. Mit zwei Mustern tokenisiert ein Job FineWeb-Edu und DCLM in denselben Ordner. Trifft ein Muster keine Datei, bricht der Befehl ab, damit nicht still eine Quelle fehlt. Er läuft als CPU-Job über `slurm/prepare-tokens.sbatch` auf der Partition `cpu`.
    - Jedes Dokument wird tokenisiert, danach kommt ein `<|endoftext|>`.
-   - Aus jeder Parquet-Datei wird eine `.bin`-Datei mit gleichem Namen und den Tokens als rohe `uint16`, das sind 2 Byte pro Token, zusammen rund 90 GB. Die Validierungsdatei wird zu `val.bin`.
+   - Aus jeder Parquet-Datei wird eine `.bin`-Datei mit gleichem Namen und den Tokens als rohe `uint16`, das sind 2 Byte pro Token, zusammen rund 100 GB. Die Validierungsdatei wird zu `val.bin`.
    - Jede Datei wird stückweise nach Row-Groups gelesen, damit der Speicher klein bleibt. Mehrere Prozesse arbeiten parallel, einer pro Datei.
    - Eine Datei wird erst unter einem temporären Namen geschrieben und am Ende umbenannt. Ein zweiter Aufruf überspringt fertige Dateien.
 3. **Lesen im Training** über eine Memory-Map, ohne die Dateien in den RAM zu laden.
    - Ein Trainingsbeispiel ist ein Fenster aus `seq_len + 1` Tokens innerhalb einer Datei.
-   - Die Fenster werden einmal mit dem Seed gemischt. Der Lauf merkt sich die Anzahl der gesehenen Fenster sowie Namen und Größen der Trainingsdateien. Später hinzugefügte Dateien werden separat gemischt und angehängt. So sieht jede Zahl von GPUs dieselben Daten, und Fortsetzen springt an diese Stelle.
+   - Die Fenster werden einmal mit dem Seed gemischt. Der Lauf merkt sich die Anzahl der gesehenen Fenster sowie Namen und Größen der Trainingsdateien. Später hinzugefügte Dateien werden separat gemischt und angehängt. Deshalb müssen beide Quellen vor dem ersten Start fertig sein, sonst käme DCLM erst am Ende dran. So sieht jede Zahl von GPUs dieselben Daten, und Fortsetzen springt an diese Stelle.
    - Reicht das Budget über die vorhandenen Fenster hinaus, bricht der Lauf vor dem Start ab, statt Daten still zu wiederholen.
 
 ### 3. Training: `python -m infm_sota2 pretrain`
@@ -111,7 +114,7 @@ seed = 1234
 model_class = "GPTModelV3"
 
 [data]
-tokens = "tokens/fineweb-edu"   # relativ zum Datenordner
+tokens = "tokens/hauptlauf"   # relativ zum Datenordner, FineWeb-Edu und DCLM
 seq_len = 2048
 
 [model]
@@ -203,7 +206,7 @@ Die Frist kommt aus `squeue` und nicht aus `--signal`, weil ein Signal erst durc
 ### 6. Instruct-Tuning ab eigenem Checkpoint
 
 - `scripts/train_instruct.py` bekommt `--init <Datei>` und lädt damit die Gewichte aus `last.pt`.
-- `configs/instruct-hauptlauf.toml` hat dasselbe `[model]` wie `hauptlauf.toml` und `seq_len` 2048. Startwerte: SmolTalk, eine Epoche, Lernrate 2e-5.
+- `configs/instruct-hauptlauf.toml` hat dasselbe `[model]` wie `hauptlauf.toml` und `seq_len` 2048. Startwerte: smol-smoltalk, eine Epoche, Lernrate 2e-5. smol-smoltalk ist die Teilmenge von SmolTalk, mit der Hugging Face SmolLM2-360M und -135M trainiert hat: kürzere Gespräche, kein Function Calling, keine schwere Mathematik ([Datensatz](https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk)). Das große SmolTalk ist für SmolLM2-1.7B gedacht. Unser Modell sieht nur 40 Mrd. Tokens, SmolLM2-360M sah 4 Billionen, unseres dürfte also eher schwächer sein. Vergleichszahlen zwischen beiden Datensätzen gibt es nicht.
 - Es nutzt weiter `train()` aus `loop.py` und speichert den besten Stand nach Validierungs-Loss unter `$SOTA2_CHECKPOINT_DIR`.
 - Zwei kleine Fixes, weil dieser Weg sie braucht:
   - Am Ende einer Epoche wird validiert, auch wenn der letzte Schritt ein Log-Schritt war. Sonst fehlt bei einer Epoche der letzte Stand.

@@ -2,7 +2,7 @@
 
 > **Für den umsetzenden Agenten:** Erst den Entwurf und die Anleitung lesen, beide unten verlinkt. Dann Task für Task in dieser Reihenfolge umsetzen, Tests zuerst, nach jedem Task ein Commit. Mit den Superpowers-Skills geht das über superpowers:subagent-driven-development oder superpowers:executing-plans. Die Schritte haben Checkboxen (`- [ ]`) zum Abhaken. Weicht der Code vom Entwurf ab, wird der Entwurf mit angepasst.
 
-**Goal:** Ein `sbatch`-Befehl trainiert ein Qwen3-artiges Modell mit 1 Mrd. Parametern auf FineWeb-Edu über mehrere Slurm-Jobs, mit Pause, Fortsetzen und Instruct-Tuning ab dem eigenen Checkpoint.
+**Goal:** Ein `sbatch`-Befehl trainiert ein Qwen3-artiges Modell mit 1 Mrd. Parametern auf FineWeb-Edu und DCLM über mehrere Slurm-Jobs, mit Pause, Fortsetzen und Instruct-Tuning ab dem eigenen Checkpoint.
 
 **Architecture:** Neue Modellklasse `GPTModelV3` in `model.py`. Neues Modul `tokens.py` schreibt Parquet als `uint16`-Token-Dateien und liest Fenster per Memory-Map. Neues Modul `pretrain.py` hat eine eigene Config, eine schrittbasierte Schleife mit WSD-Lernrate, Checkpoint und Fortsetzen. `slurm/pretrain.sbatch` schickt nach einer sauberen Pause den Nachfolger ab. Das Instruct-Tuning bleibt auf `train.run()` und bekommt `--init`.
 
@@ -232,7 +232,7 @@ git commit -m "feat: Modell-Schlüssel je Klasse und SOTA2_CHECKPOINT_DIR"
   - `EOT = 50256`
   - `tokenize_parquet(source: Path, target: Path) -> int`: schreibt die Datei und gibt die Zahl der Tokens zurück
   - `prepare_tokens(train: list[Path], val: Path, out: Path, workers: int) -> None`: schreibt `<Name ohne .parquet>.bin` je Trainingsdatei und `val.bin`
-  - `main(argv: list[str] | None) -> None` mit den Optionen `--train <Glob>`, `--val <Datei>`, `--out <Ordner>` und `--workers <Zahl>`. Ohne `--workers` gilt `len(os.sched_getaffinity(0))`.
+  - `main(argv: list[str] | None) -> None` mit den Optionen `--train <Glob> [<Glob> …]`, `--val <Datei>`, `--out <Ordner>` und `--workers <Zahl>`. Jedes Muster muss mindestens eine Datei treffen. Ohne `--workers` gilt `len(os.sched_getaffinity(0))`.
   - Der Befehl `prepare-tokens` in `COMMANDS`
 
 - [ ] **Step 1: Write the failing tests**
@@ -768,9 +768,9 @@ Expected: FAIL bei den neuen Tests
 - **W2:** Mit `--mini` gelten die Werte aus `MINI_SMOLTALK_RATIOS`, wenn weder die Config noch die Optionen Werte haben.
 - **`configs/instruct-hauptlauf.toml`:**
   - `model_class = "GPTModelV3"`, `[model]` wie `hauptlauf.toml`.
-  - `instruct_files = "smoltalk/data/all"`, `seq_len = 2048`, `train_ratio = 0.9`, `val_ratio = 0.005`.
-  - `batch_size = 32`, `learning_rate = 2e-5`, `epochs = 1`, `weight_decay = 0.1`, `grad_clip = 1.0`, `eval_every = 2000`, `log_every = 50`.
-  - Jeder Prozess prüft alle Validierungsdaten in fp32. Deshalb bleiben es wenige, rund 5800 Gespräche, und `fit` gibt dem Validierungs-Loader nur den Batch pro Prozess.
+  - `instruct_files = "smol-smoltalk/data"`, `seq_len = 2048`, `train_ratio = 0.9`, `val_ratio = 0.005`.
+  - `batch_size = 32`, `learning_rate = 2e-5`, `epochs = 1`, `weight_decay = 0.1`, `grad_clip = 1.0`, `eval_every = 1000`, `log_every = 50`.
+  - Jeder Prozess prüft alle Validierungsdaten in fp32. Deshalb bleiben es wenige, rund 2500 Gespräche, und `fit` gibt dem Validierungs-Loader nur den Batch pro Prozess.
   - `precision = "bf16-mixed"`, `compile_backend = "inductor"`, `fused_adamw = true`.
   - `save_checkpoint = true`, `report = true`, `evaluate_pretrained = false`.
   - `[generation]` wie in `smoltalk-small.toml`.

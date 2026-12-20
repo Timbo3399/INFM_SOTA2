@@ -4,7 +4,7 @@ Der Code trainiert GPT-2 auf Textdaten aus Parquet-Dateien, auf dem Cluster auch
 
 ## Hauptlauf mit GPTModelV3
 
-[`tokens.py`](../src/infm_sota2/tokens.py) liest mit `prepare-tokens` die Textspalte der Parquet-Dateien. Jedes Dokument endet mit dem GPT-2-Endtoken. Die Dateien enthalten je zwei Byte pro Token. `TokenWindows` liest per Memory-Map vollständige Fenster samt nächstem Zieltoken innerhalb derselben Datei. Die Validierungsdaten liegen separat in `val.bin`.
+[`tokens.py`](../src/infm_sota2/tokens.py) liest mit `prepare-tokens` die Textspalte der Parquet-Dateien, die ein oder mehrere Glob-Muster nach `--train` treffen. Jedes Dokument endet mit dem GPT-2-Endtoken. Die Dateien enthalten je zwei Byte pro Token. `TokenWindows` liest per Memory-Map vollständige Fenster samt nächstem Zieltoken innerhalb derselben Datei. Die Validierungsdaten liegen separat in `val.bin`.
 
 [`pretrain.py`](../src/infm_sota2/pretrain.py) steuert mit `pretrain` die Zahl der Schritte, Gradient Accumulation und den Lernratenverlauf. `last.pt` enthält Gewichte, Optimizer, Datenposition, Budget und W&B-ID. `--resume auto` setzt den Lauf auch bei geänderter GPU-Zahl fort. Für das Instruct-Tuning übernimmt `scripts/train_instruct.py --init` nur die Gewichte. Die [Anleitung zum Hauptlauf](hauptlauf.md) beschreibt die Slurm-Jobs und die Dateien `STOP` und `DONE`.
 

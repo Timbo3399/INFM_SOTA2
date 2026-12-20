@@ -64,14 +64,17 @@ def prepare_tokens(train: list[Path], val: Path, out: Path, workers: int) -> Non
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--train", required=True)
+    parser.add_argument("--train", required=True, nargs="+")
     parser.add_argument("--val", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--workers", type=int)
     args = parser.parse_args(argv)
-    files = sorted(map(Path, glob.glob(args.train)))
-    if not files:
-        parser.error(f"No files match {args.train}")
+    files: list[Path] = []
+    for pattern in args.train:
+        matches = sorted(map(Path, glob.glob(pattern)))
+        if not matches:
+            parser.error(f"No files match {pattern}")
+        files.extend(matches)
     workers = args.workers
     if workers is None:
         affinity = getattr(os, "sched_getaffinity", None)
