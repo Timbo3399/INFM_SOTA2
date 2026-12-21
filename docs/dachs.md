@@ -114,11 +114,13 @@ W&B ist kein Muss. Wer den Zugang zum Team hat, meldet sich einmal auf dem Login
 uv run wandb login --verify
 ```
 
-Ohne W&B vor dem Abschicken `export WANDB_MODE=disabled` setzen. `sbatch` gibt die Variablen des Terminals an den Job weiter. Kommen die Rechenknoten nicht ins Internet (das zeigt Job 1), heißt es `export WANDB_MODE=offline`. Die Läufe lädt man dann nach dem Job auf dem Login-Knoten hoch:
+Ohne W&B vor dem Abschicken `export WANDB_MODE=disabled` setzen. `sbatch` gibt die Variablen des Terminals beim Abschicken an den Job weiter. Die Rechenknoten kommen nicht immer ins Internet: Am 20.12.2026 meldete derselbe Knoten erst `nein` und kurz danach `ja`. Startet ein Job W&B online und bekommt keine Verbindung, bricht er nach spätestens 90 Sekunden ab. Sicher ist deshalb `export WANDB_MODE=offline`. Die Läufe lädt man dann nach dem Job auf dem Login-Knoten hoch:
 
 ```bash
-uv run wandb sync wandb/offline-run-*
+WANDB_MODE=online uv run wandb sync wandb/offline-run-*
 ```
+
+Beim Hauptlauf geht das auch live, während der Job rechnet, siehe [hauptlauf.md, Abschnitt 3](hauptlauf.md#3-wb-beobachten-und-reagieren).
 
 ### SmolTalk für Instruction-Tuning
 
@@ -235,9 +237,12 @@ Dann wie immer auf einem Branch committen und einen Pull Request stellen. Auf de
 | Was man sieht | Ursache | Abhilfe |
 |---|---|---|
 | `Connection timed out` beim Einloggen | kein VPN oder VPN mit Split-Tunneling | VPN der HS Offenburg ohne Split-Tunneling |
+| `Could not resolve host: github.com` beim `git clone` | kurzer Aussetzer der Namensauflösung auf dem Login-Knoten | einfach noch einmal versuchen |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | Der Server meldet einen anderen Schlüssel. | nicht verbinden, Fingerabdruck mit dem Wiki vergleichen |
 | `Permission denied` nach `Your OTP:` | Code abgelaufen oder falsches Passwort | nächsten Code abwarten, das Service-Passwort nehmen, nicht das der Hochschule |
 | Job steht lange auf `PD` mit `(Priority)` oder `(Resources)` | alle Knoten belegt | warten, `squeue -u $USER --start` zeigt die Schätzung. Weniger Knoten starten früher. |
+| `squeue --start` zeigt den Job nicht mehr | `--start` zeigt nur wartende Jobs. Der Job läuft also schon oder ist zu Ende. | `squeue -u $USER`, bei einem beendeten Job `sacct -j <Job-ID>` |
+| `ls: cannot access 'logs/…'` | Nach dem Einloggen steht man im Home-Verzeichnis, die Logs liegen im Klon | erst `cd ~/INFM_SOTA2` |
 | `DUE TO TIME LIMIT` am Ende des Logs | Zeitgrenze des Jobs erreicht | mehr Zeit beim Abschicken, etwa `sbatch --time=01:00:00 ...` |
 | `oom_kill` im Log, `OUT_OF_MEMORY` in `sacct` | Hauptspeicher des Knotens zu knapp | mehr `--mem` beim Abschicken |
 | `torch.OutOfMemoryError: CUDA out of memory` | Batch passt nicht in die 48 GB der GPU | kleinere Batchgröße. In der Suche zählt das als gescheiterter Lauf. |
@@ -247,9 +252,15 @@ Dann wie immer auf einem Branch committen und einen Pull Request stellen. Auf de
 | `FileNotFoundError` mit einem Pfad in `data/` | Parquet-Dateien fehlen oder `SOTA2_DATA_DIR` zeigt woandershin | Parquet-Dateien ablegen, `setup.sh` prüft das |
 | `FileNotFoundError` mit `data/smoltalk` | SmolTalk fehlt | Download-Befehl aus dem Job-Log, siehe oben |
 | `RuntimeError: Parquet input requires PyArrow` | PyArrow fehlt in der `.venv` | `uv pip install --python .venv/bin/python pyarrow` |
+| `UserWarning: Failed to initialize NumPy: No module named 'numpy'` | Die Umgebung auf dem Cluster hat absichtlich kein NumPy, torch weist beim Start darauf hin | nichts tun, Tokenisieren, Training und W&B brauchen kein NumPy |
+| `RuntimeError: Numpy is not available` auf allen Rängen außer Rang 0, kurz nach dem Start | Klon von vor dem 21.12.2026: Die Ränge holten sich die Liste der Token-Dateien von Rang 0 über einen Weg, der NumPy braucht | `git pull` im Klon, Job neu abschicken |
+| `error: TMPDIR [/localscratch/tmpdir.<Job-ID>] is not writeable` am Anfang des Logs | DACHS konnte den lokalen Ordner für den Job nicht anlegen | nichts tun, der Job nimmt dann `/tmp` |
 | W&B bricht ab, weil kein API-Key da ist | kein Login auf dem Cluster | `uv run wandb login --verify` oder `export WANDB_MODE=disabled` |
+| `API key verification failed` bei `wandb login` | Key nicht richtig eingefügt. Er steht trotzdem in `~/.netrc`, ein zweites `wandb login` hält ihn deshalb für gültig. | `uv run wandb login --relogin --verify`, den Key genau einmal einfügen |
+| `Run initialization has timed out after 90.0 sec.` | Der Job startet W&B online, und der Rechenknoten kommt gerade nicht ins Internet | `export WANDB_MODE=offline`, Job neu abschicken |
 | `The NVIDIA driver on your system is too old` | Treiber kann kein CUDA 13 | Job 1 zeigt den Treiber, Timo entscheidet über einen anderen CUDA-Index (README, Abschnitt „Versionen“) |
-| `Disk quota exceeded` | Home-Verzeichnis voll | `uv cache clean`, alte Checkpoints löschen |
+| `Disk quota exceeded` | Home-Verzeichnis voll, oder im Workspace ist die Grenze der Hochschule auf BeeGFS erreicht | `uv cache clean`, alte Checkpoints löschen. Die Grenze der Hochschule kann man nicht abfragen, dann den DACHS-Support fragen. |
+| `du -sh` zeigt weniger, als die Dateien groß sind | `du` zählt den belegten Platz, und der ist auf BeeGFS kleiner | kein Fehler, `du -sh --apparent-size` zeigt die echte Größe |
 | `uv sync` meldet, dass `uv.lock` aktualisiert werden müsste | `pyproject.toml` im Klon geändert | `git status`, eigene Änderung zurücknehmen, `git pull` |
 | `$'\r': command not found` | Skript mit Windows-Zeilenenden, etwa per `scp` kopiert | Skripte nur über git holen, die `.gitattributes` erzwingt LF |
 

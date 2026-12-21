@@ -23,7 +23,12 @@ from pathlib import Path
 
 from infm_sota2.config import RunConfig, load_config
 from infm_sota2.env import Environment, destroy_distributed, init_distributed
-from infm_sota2.instruct import InstructSplits, check_source, write_mini_smoltalk
+from infm_sota2.instruct import (
+    MINI_SMOLTALK_RATIOS,
+    InstructSplits,
+    check_source,
+    write_mini_smoltalk,
+)
 from infm_sota2.train import PRETRAINED_FILE, REPO_DIR, run
 
 
@@ -61,7 +66,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--group", help="W&B-Gruppe und Ergebnisordner statt config.group"
     )
+    parser.add_argument(
+        "--init", type=Path, help="Gewichte aus einem eigenen Checkpoint"
+    )
     args = parser.parse_args(argv)
+    if args.init is not None and not args.init.is_file():
+        raise FileNotFoundError(args.init)
 
     config = load_config(args.config)
     env = Environment.detect(smoke_test=args.mini)
@@ -73,6 +83,11 @@ def main(argv: list[str] | None = None) -> None:
         config.data.train_ratio if args.train_ratio is None else args.train_ratio
     )
     val_ratio = config.data.val_ratio if args.val_ratio is None else args.val_ratio
+    if args.mini:
+        if train_ratio is None:
+            train_ratio = MINI_SMOLTALK_RATIOS[0]
+        if val_ratio is None:
+            val_ratio = MINI_SMOLTALK_RATIOS[1]
     if train_ratio is None or val_ratio is None:
         parser.error(
             "--config needs data.train_ratio and data.val_ratio or pass "
@@ -110,7 +125,11 @@ def main(argv: list[str] | None = None) -> None:
         name=config.name if args.name is None else args.name,
         group=config.group if args.group is None else args.group,
         data=replace(
-            config.data, instruct_files=_record_path(path, env), seq_len=seq_len
+            config.data,
+            train_ratio=train_ratio,
+            val_ratio=val_ratio,
+            instruct_files=_record_path(path, env),
+            seq_len=seq_len,
         ),
     )
 
@@ -128,6 +147,7 @@ def main(argv: list[str] | None = None) -> None:
             os.environ.get("SLURM_JOB_ID"),
             REPO_DIR,
             data=data,
+            init_checkpoint=args.init,
         )
     finally:
         destroy_distributed(env)

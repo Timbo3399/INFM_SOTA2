@@ -27,12 +27,26 @@ source slurm/common.sh
 # Ohne --config den SmolTalk-Lauf nehmen, damit ein nacktes sbatch genügt.
 has_config=0
 has_limit=0
+init=""
+previous=""
 for arg in "$@"; do
+  if [[ "$previous" == --init ]]; then
+    init=$arg
+  fi
   case "$arg" in
     --config | --config=*) has_config=1 ;;
     --limit | --limit=*) has_limit=1 ;;
+    --init=*) init=${arg#--init=} ;;
   esac
+  previous=$arg
 done
+
+# Eine fehlende Datei für --init gleich nennen, die Hilfe unten passt dafür nicht
+if [[ -n "$init" && ! -f "$init" ]]; then
+  echo "Die Datei für --init fehlt: $init" >&2
+  echo "Nach dem Hauptlauf liegt sie unter \$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt, siehe docs/hauptlauf.md." >&2
+  exit 1
+fi
 if ((!has_config)); then
   # 50000 Beispiele passen in die Zeit oben; die volle Menge übergibt --limit selbst.
   set -- --config configs/smoltalk-small.toml "$@"
@@ -50,6 +64,7 @@ Prüfung fehlgeschlagen. Auf dem Login-Knoten im eigenen Klon:
   uvx --from huggingface_hub hf download HuggingFaceTB/smoltalk --repo-type dataset --include "data/all/*" --local-dir data/smoltalk
 
 Für den Warmstart zusätzlich data/gpt2-small-124M.pth laden, siehe docs/instruct-quickstart.md.
+Für configs/instruct-hauptlauf.toml stattdessen smol-smoltalk laden, siehe docs/hauptlauf.md (2.8).
 Danach erneut abschicken: sbatch slurm/train_instruct.sbatch
 EOF
   exit 1

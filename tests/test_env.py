@@ -1,5 +1,7 @@
 import os
 import tempfile
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from unittest import TestCase, mock
 
@@ -21,13 +23,36 @@ def clean_environment(test: TestCase) -> None:
     patcher = mock.patch.dict(os.environ)
     patcher.start()
     test.addCleanup(patcher.stop)
-    for key in ("WANDB_MODE", "SOTA2_DATA_DIR", "RANK", "LOCAL_RANK", "WORLD_SIZE"):
+    for key in (
+        "SOTA2_CHECKPOINT_DIR",
+        "WANDB_MODE",
+        "SOTA2_DATA_DIR",
+        "RANK",
+        "LOCAL_RANK",
+        "WORLD_SIZE",
+    ):
         os.environ.pop(key, None)
 
 
 class EnvironmentTest(TestCase):
     def setUp(self):
         clean_environment(self)
+
+    def test_checkpoint_dir_from_environment(self):
+        with mock.patch.dict(
+            os.environ, {"SOTA2_CHECKPOINT_DIR": "/tmp/ws/checkpoints"}
+        ):
+            self.assertEqual(
+                Environment.detect(smoke_test=True).checkpoint_dir,
+                Path("/tmp/ws/checkpoints"),
+            )
+
+    def test_empty_checkpoint_dir_means_default(self):
+        with mock.patch.dict(os.environ, {"SOTA2_CHECKPOINT_DIR": ""}):
+            self.assertEqual(
+                Environment.detect(smoke_test=True).checkpoint_dir,
+                Path.cwd() / "checkpoints",
+            )
 
     def test_detect_local_uses_working_directory(self):
         env = Environment.detect(smoke_test=True)
@@ -115,3 +140,11 @@ class DistributedTest(TestCase):
             destroy_distributed(env)
 
         self.assertFalse(started)
+
+    def test_process_group_waits_thirty_minutes(self):
+        # Während Rang 0 rund 12 GB last.pt schreibt, warten die anderen Ränge.
+        # Der Standard von 10 Minuten reicht dafür nicht sicher.
+        env = replace(local_env(Path(".")), world_size=2)
+        with mock.patch("infm_sota2.env.dist.init_process_group") as start:
+            init_distributed(env)
+        self.assertEqual(start.call_args.kwargs["timeout"], timedelta(minutes=30))

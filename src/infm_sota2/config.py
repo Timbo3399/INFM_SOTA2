@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, get_args
 
 from infm_sota2.loop import TrainPrecision
-from infm_sota2.model import GPT2_SMALL_CONFIG, MODEL_CLASSES
+from infm_sota2.model import GPT2_SMALL_CONFIG, MODEL_CLASSES, V3_CONFIG_TYPES
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,7 @@ class RunConfig:
     save_checkpoint: bool
     report: bool
     data: DataSettings
-    model: dict[str, int | float | bool]  # dieselben Schlüssel wie GPT2_SMALL_CONFIG
+    model: dict[str, int | float | bool]
     train: TrainSettings
     generation: GenerationSettings
     search: SearchSettings | None
@@ -103,6 +103,7 @@ _DATA = {
 }
 _MAX_CHARS = {"train": int, "val": int, "test": int}
 _MODEL = {key: type(value) for key, value in GPT2_SMALL_CONFIG.items()}
+_MODEL_KEYS = {"GPTModel": _MODEL, "GPTModelV2": _MODEL, "GPTModelV3": V3_CONFIG_TYPES}
 _TRAIN = {
     "batch_size": int,
     "learning_rate": float,
@@ -167,13 +168,13 @@ def load_config(path: Path) -> RunConfig:
     max_chars = data.pop("max_chars", None)
     if max_chars is not None:
         max_chars = _table(max_chars, "data.max_chars.", _MAX_CHARS)
-    model = _table(top["model"], "model.", _MODEL)
+    _one_of("model_class", top["model_class"], tuple(MODEL_CLASSES))
+    model = _table(top["model"], "model.", _MODEL_KEYS[top["model_class"]])
     # Optional, damit bestehende Configs weiter nur bei der Prüfung loggen.
     train = _table(top["train"], "train.", _TRAIN, optional={"log_every"})
     train.setdefault("log_every", 0)
     generation = _table(top["generation"], "generation.", _GENERATION)
 
-    _one_of("model_class", top["model_class"], tuple(MODEL_CLASSES))
     _one_of("train.precision", train["precision"], get_args(TrainPrecision))
     if train["log_every"] < 0:
         raise ValueError(f"train.log_every must be >= 0, got {train['log_every']}")

@@ -22,6 +22,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
 
 Split = Literal["train", "val", "test"]
+MINI_SMOLTALK_RATIOS = (0.8, 0.1)
 IGNORE_INDEX = -100
 MINI_SMOLTALK = {"file": "mini-smoltalk.jsonl"}
 # Für die Kopierprüfung im Report reichen einige Beispiele; sonst würde die

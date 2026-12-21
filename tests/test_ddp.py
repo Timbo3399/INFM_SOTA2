@@ -145,3 +145,44 @@ class DistributedDataParallelTest(unittest.TestCase):
         self.assertEqual(returned[0]["environment"]["world_size"], 2)
         self.assertEqual(returned[0]["label"], "smoke-cpu-gpus2")
         self.assertIsNone(returned[0]["error"])
+
+
+def pretrain_worker(rank: int, root: str):
+    from tests.test_pretrain import run_steps
+
+    base = Path(root)
+    dist.init_process_group(
+        "gloo", init_method=(base / "init").as_uri(), rank=rank, world_size=2
+    )
+    try:
+        weights, metrics = run_steps(
+            base, steps=4, rank=rank, world_size=2, log_every=1, return_both=True
+        )
+        if rank == 0:
+            torch.save({"weights": weights, "metrics": metrics}, base / "ddp.pt")
+    finally:
+        dist.destroy_process_group()
+
+
+class PretrainDDPTest(unittest.TestCase):
+    @slow
+    def test_ddp_matches_one_process(self):
+        from tests.test_pretrain import fixture, run_steps
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fixture(base)
+            weights, metrics = run_steps(base, steps=4, log_every=1, return_both=True)
+            spawn(pretrain_worker, args=(tmp,), nprocs=2)
+            ddp = torch.load(base / "ddp.pt", weights_only=True)
+            torch.testing.assert_close(weights, ddp["weights"], rtol=1e-4, atol=1e-5)
+            # Gleiche Gewichte allein reichen nicht, AdamW gleicht konstante Faktoren
+            # aus. Deshalb auch Loss und Gradientennorm vor dem Clipping.
+            for step in range(1, 5):
+                for key in ("train/loss", "train/grad_norm"):
+                    self.assertAlmostEqual(
+                        metrics[step][key],
+                        ddp["metrics"][step][key],
+                        places=5,
+                        msg=f"{key}, Schritt {step}",
+                    )

@@ -384,6 +384,26 @@ class FitOptionsTest(FitCase):
         # Batch 4 pro Prozess, Seed 1, Rang 0 von 1
         loader.assert_called_once_with(self.data, 4, 1, 0, 1)
 
+    def test_fit_validates_with_batch_of_its_rank(self):
+        # Jeder Prozess prüft die ganzen Validierungsdaten. Mit dem ganzen Batch
+        # pro Prozess reichte der GPU-Speicher beim Instruct-Tuning auf DACHS nicht.
+        env = replace(self.env, world_size=2)
+        original = TextSplits.loader
+
+        with (
+            mock.patch(
+                "infm_sota2.train.DistributedDataParallel",
+                side_effect=lambda model, **_: model,
+            ),
+            mock.patch.object(
+                TextSplits, "loader", autospec=True, side_effect=original
+            ) as loader,
+        ):
+            self.fit(tiny_model(seed=1, vocab_size=50257), None, env=env)
+
+        # Batch 4 auf 2 Prozesse, also 2 pro Prozess wie im Training
+        loader.assert_called_once_with(self.data, "val", 2)
+
     def test_batch_size_must_divide_world_size(self):
         env = replace(self.env, world_size=3)
 

@@ -60,6 +60,7 @@ def local_env(base_dir: Path) -> Environment:
         device=torch.device("cpu"),
         wandb_mode="disabled",
         data_dir=base_dir / "data",
+        checkpoint_dir=base_dir / "checkpoints",
         rank=0,
         world_size=1,
     )

@@ -4,6 +4,8 @@ Gruppenprojekt im Modul SOTA 2, Master Informatik an der Hochschule Offenburg. W
 
 Wie der Code aufgebaut ist und wie man ihn aufruft, steht kurz in [docs/code.md](docs/code.md). Alles zum Cluster steht in [docs/dachs.md](docs/dachs.md).
 
+Der [Hauptlauf auf dem bwUniCluster](docs/hauptlauf.md) führt von FineWeb-Edu und DCLM über das Vortraining von GPTModelV3 bis zum Instruct-Tuning auf smol-smoltalk. Für DACHS gibt es ihn auch als [Kurzanleitung auf einer Seite](docs/dachs-kurzanleitung.md).
+
 ## Aufbau
 
 | Pfad | Inhalt |
