@@ -308,7 +308,7 @@ Nach einem Absturz macht ein neu abgeschickter Job immer beim letzten Stand weit
 
 ## 4. Auf DACHS
 
-DACHS ist nur zum Ausweichen da, wenn der bwUniCluster länger nicht geht. Die Abschnitte oben gelten auch dort, mit den Abweichungen hier. Es darf trotzdem nur eine Kette laufen, auf beiden Clustern zusammen.
+DACHS ist nur zum Ausweichen da, wenn der bwUniCluster länger nicht geht. Die Abschnitte oben gelten auch dort, mit den Abweichungen hier. Es darf trotzdem nur eine Kette laufen, auf beiden Clustern zusammen. Das Wichtigste auf einer Seite steht in der [Kurzanleitung](dachs-kurzanleitung.md).
 
 Wir nutzen die Partition `gpu1`: 45 Knoten mit je einer L40S (48 GB), 48 Kernen und 384 GB Hauptspeicher. Ein Job darf bis zu 16 Knoten und 72 Stunden nutzen. Ohne `--mem` bekommt ein Job nur 5 GB Hauptspeicher, deshalb steht `--mem` in jedem Befehl unten. Werktags von 8 bis 20 Uhr hält der JupyterHub 4 Knoten fest.
 
