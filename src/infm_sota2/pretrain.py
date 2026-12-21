@@ -1,6 +1,7 @@
 """Schrittbasiertes Vortraining über mehrere Jobs mit gemeinsamem Checkpoint."""
 
 import argparse
+import json
 import math
 import os
 import time
@@ -187,18 +188,34 @@ def shared_training_files(state: RunState, data: Path, env: Environment) -> list
     """
     if env.world_size == 1:
         return state.training_files(data)
-    payload: list[Any] = [None]
+    payload: Any = None
     if env.rank == 0:
         try:
             state.training_files(data)
-            payload[0] = state.file_groups
+            payload = state.file_groups
         except ValueError as error:
-            payload[0] = str(error)
-    dist.broadcast_object_list(payload, src=0)
-    if isinstance(payload[0], str):
-        raise ValueError(payload[0])
-    state.file_groups = payload[0]
+            payload = str(error)
+    payload = _broadcast_json(payload, env)
+    if isinstance(payload, str):
+        raise ValueError(payload)
+    state.file_groups = payload
     return [data / name for group in state.file_groups for name in group]
+
+
+def _broadcast_json(value: Any, env: Environment) -> Any:
+    """Gibt einen JSON-Wert von Rang 0 an alle Ränge weiter.
+
+    Nicht mit ``dist.broadcast_object_list``: Das liest auf den anderen Rängen
+    mit NumPy, und in der Umgebung auf dem Cluster gibt es kein NumPy.
+    """
+    raw = json.dumps(value).encode() if env.rank == 0 else b""
+    size = torch.tensor(len(raw), device=env.device)
+    dist.broadcast(size, src=0)
+    if env.rank != 0:
+        raw = bytes(int(size.item()))
+    data = torch.tensor(list(raw), dtype=torch.uint8, device=env.device)
+    dist.broadcast(data, src=0)
+    return json.loads(bytes(data.tolist()))
 
 
 def make_optimizer(model: nn.Module, s: PretrainSettings) -> torch.optim.AdamW:

@@ -249,6 +249,8 @@ Dann wie immer auf einem Branch committen und einen Pull Request stellen. Auf de
 | `FileNotFoundError` mit `data/smoltalk` | SmolTalk fehlt | Download-Befehl aus dem Job-Log, siehe oben |
 | `RuntimeError: Parquet input requires PyArrow` | PyArrow fehlt in der `.venv` | `uv pip install --python .venv/bin/python pyarrow` |
 | `UserWarning: Failed to initialize NumPy: No module named 'numpy'` | Die Umgebung auf dem Cluster hat absichtlich kein NumPy, torch weist beim Start darauf hin | nichts tun, Tokenisieren, Training und W&B brauchen kein NumPy |
+| `RuntimeError: Numpy is not available` auf allen Rängen außer Rang 0, kurz nach dem Start | Klon von vor dem 21.12.2026: Die Ränge holten sich die Liste der Token-Dateien von Rang 0 über einen Weg, der NumPy braucht | `git pull` im Klon, Job neu abschicken |
+| `error: TMPDIR [/localscratch/tmpdir.<Job-ID>] is not writeable` am Anfang des Logs | DACHS konnte den lokalen Ordner für den Job nicht anlegen | nichts tun, der Job nimmt dann `/tmp` |
 | W&B bricht ab, weil kein API-Key da ist | kein Login auf dem Cluster | `uv run wandb login --verify` oder `export WANDB_MODE=disabled` |
 | `API key verification failed` bei `wandb login` | Key nicht richtig eingefügt. Er steht trotzdem in `~/.netrc`, ein zweites `wandb login` hält ihn deshalb für gültig. | `uv run wandb login --relogin --verify`, den Key genau einmal einfügen |
 | `Run initialization has timed out after 90.0 sec.` | Der Job startet W&B online, und der Rechenknoten kommt gerade nicht ins Internet | `export WANDB_MODE=offline`, Job neu abschicken |

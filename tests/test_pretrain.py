@@ -1,5 +1,7 @@
 import io
 import os
+import subprocess
+import sys
 import tempfile
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import replace
@@ -27,11 +29,32 @@ from infm_sota2.pretrain import (
     train_steps,
 )
 from infm_sota2.tokens import TokenWindows
-from tests.helpers import local_env
+from tests.helpers import local_env, slow
 from tests.test_model import TINY_V3
 from tests.test_tokens import write_bin
 
-CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+ROOT = Path(__file__).resolve().parents[1]
+CONFIGS = ROOT / "configs"
+
+# Ein Rang wie auf dem Cluster, dort fehlt NumPy. Argumente: Rang, Ordner
+RANK_WITHOUT_NUMPY = """
+import json, sys
+sys.modules["numpy"] = None
+from dataclasses import replace
+from pathlib import Path
+import torch.distributed as dist
+from infm_sota2.pretrain import RunState, shared_training_files
+from tests.helpers import local_env
+
+rank, tmp = int(sys.argv[1]), Path(sys.argv[2])
+dist.init_process_group(
+    "gloo", init_method=(tmp / "store").as_uri(), rank=rank, world_size=2
+)
+env = replace(local_env(tmp), rank=rank, world_size=2)
+files = shared_training_files(RunState(0, 0, 0, 0, "x"), tmp / f"rank{rank}", env)
+print(json.dumps([f.name for f in files]))
+dist.destroy_process_group()
+"""
 
 
 def fixture(base):
@@ -361,30 +384,48 @@ class PretrainTest(TestCase):
         env = replace(local_env(self.tmp), rank=1, world_size=2)
         state = RunState(0, 0, 0, 0, "x")
 
-        def broadcast(payload, src):
-            self.assertEqual(src, 0)
-            payload[0] = [{"train.bin": 2050}]
-
         with patch(
-            "infm_sota2.pretrain.dist.broadcast_object_list", side_effect=broadcast
-        ):
+            "infm_sota2.pretrain._broadcast_json", return_value=[{"train.bin": 2050}]
+        ) as broadcast:
             files = shared_training_files(state, data, env)
+        broadcast.assert_called_once_with(None, env)
         self.assertEqual(files, [data / "train.bin"])
         self.assertEqual(state.file_groups, [{"train.bin": 2050}])
 
     def test_rank_zero_error_reaches_all_ranks(self):
         env = replace(local_env(self.tmp), rank=1, world_size=2)
 
-        def broadcast(payload, src):
-            payload[0] = "Missing or resized training file: train.bin"
-
         with (
             patch(
-                "infm_sota2.pretrain.dist.broadcast_object_list", side_effect=broadcast
+                "infm_sota2.pretrain._broadcast_json",
+                return_value="Missing or resized training file: train.bin",
             ),
             self.assertRaisesRegex(ValueError, "train.bin"),
         ):
             shared_training_files(RunState(0, 0, 0, 0, "x"), self.tmp / "data", env)
+
+    @slow
+    def test_ranks_share_file_list_without_numpy(self):
+        # Am 20.12.2026 brach der Hauptlauf auf DACHS auf Rang 1 bis 7 mit
+        # "Numpy is not available" ab. Hier sieht Rang 1 andere Dateien als
+        # Rang 0 und muss trotzdem dessen Liste bekommen.
+        for rank, name in ((0, "train.bin"), (1, "a.bin")):
+            (self.tmp / f"rank{rank}").mkdir()
+            write_bin(self.tmp / f"rank{rank}" / name, range(16))
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-c", RANK_WITHOUT_NUMPY, str(rank), str(self.tmp)],
+                cwd=ROOT,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for rank in (0, 1)
+        ]
+        for proc in procs:
+            out, err = proc.communicate(timeout=120)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertEqual(out.strip().splitlines()[-1], '["train.bin"]')
 
     def test_smoke_run_has_own_wandb_group(self):
         smoke = load_pretrain_config(CONFIGS / "smoke-pretrain.toml")
