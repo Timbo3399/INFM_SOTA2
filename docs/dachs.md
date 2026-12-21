@@ -120,6 +120,8 @@ Ohne W&B vor dem Abschicken `export WANDB_MODE=disabled` setzen. `sbatch` gibt d
 WANDB_MODE=online uv run wandb sync wandb/offline-run-*
 ```
 
+Beim Hauptlauf geht das auch live, während der Job rechnet, siehe [hauptlauf.md, Abschnitt 3](hauptlauf.md#3-wb-beobachten-und-reagieren).
+
 ### SmolTalk für Instruction-Tuning
 
 Die Anleitung zum Loslegen steht in [instruct-quickstart.md](instruct-quickstart.md).
@@ -239,6 +241,8 @@ Dann wie immer auf einem Branch committen und einen Pull Request stellen. Auf de
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | Der Server meldet einen anderen Schlüssel. | nicht verbinden, Fingerabdruck mit dem Wiki vergleichen |
 | `Permission denied` nach `Your OTP:` | Code abgelaufen oder falsches Passwort | nächsten Code abwarten, das Service-Passwort nehmen, nicht das der Hochschule |
 | Job steht lange auf `PD` mit `(Priority)` oder `(Resources)` | alle Knoten belegt | warten, `squeue -u $USER --start` zeigt die Schätzung. Weniger Knoten starten früher. |
+| `squeue --start` zeigt den Job nicht mehr | `--start` zeigt nur wartende Jobs. Der Job läuft also schon oder ist zu Ende. | `squeue -u $USER`, bei einem beendeten Job `sacct -j <Job-ID>` |
+| `ls: cannot access 'logs/…'` | Nach dem Einloggen steht man im Home-Verzeichnis, die Logs liegen im Klon | erst `cd ~/INFM_SOTA2` |
 | `DUE TO TIME LIMIT` am Ende des Logs | Zeitgrenze des Jobs erreicht | mehr Zeit beim Abschicken, etwa `sbatch --time=01:00:00 ...` |
 | `oom_kill` im Log, `OUT_OF_MEMORY` in `sacct` | Hauptspeicher des Knotens zu knapp | mehr `--mem` beim Abschicken |
 | `torch.OutOfMemoryError: CUDA out of memory` | Batch passt nicht in die 48 GB der GPU | kleinere Batchgröße. In der Suche zählt das als gescheiterter Lauf. |
