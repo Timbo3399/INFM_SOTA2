@@ -320,6 +320,34 @@ def apply_rope(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
     return (x * cos + torch.cat((-b, a), dim=-1) * sin).to(x.dtype)
 
 
+class KVCache:
+    """Keys und Values aller Blöcke für die Generierung. Pro neuem Token muss so
+    nur noch dieses eine Token durch das Modell, statt des ganzen Kontexts.
+
+    Die ersten ``length`` Positionen sind gefüllt. Der Speicher für einen Block
+    entsteht beim ersten Aufruf, mit Gerät und Datentyp der ersten Keys.
+    """
+
+    def __init__(self, n_layers: int, max_length: int) -> None:
+        self.max_length = max_length
+        self.length = 0
+        self.keys: list[Tensor | None] = [None] * n_layers
+        self.values: list[Tensor | None] = [None] * n_layers
+
+    def update(self, layer: int, k: Tensor, v: Tensor) -> tuple[Tensor, Tensor]:
+        """Legt ``k`` und ``v`` ab ``length`` ab und gibt alle bis dorthin zurück."""
+        end = self.length + k.size(2)
+        keys, values = self.keys[layer], self.values[layer]
+        if keys is None or values is None:
+            b, heads, _, d = k.shape
+            keys = k.new_empty(b, heads, self.max_length, d)
+            values = v.new_empty(b, heads, self.max_length, v.size(-1))
+            self.keys[layer], self.values[layer] = keys, values
+        keys[:, :, self.length : end] = k
+        values[:, :, self.length : end] = v
+        return keys[:, :, :end], values[:, :, :end]
+
+
 class GroupedAttention(nn.Module):
     def __init__(self, cfg: dict[str, Any]):
         super().__init__()
@@ -335,7 +363,14 @@ class GroupedAttention(nn.Module):
         self.q_norm = nn.RMSNorm(d, eps=1e-6)
         self.k_norm = nn.RMSNorm(d, eps=1e-6)
 
-    def forward(self, x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
+    def forward(
+        self,
+        x: Tensor,
+        cos: Tensor,
+        sin: Tensor,
+        cache: KVCache | None = None,
+        layer: int = 0,
+    ) -> Tensor:
         b, t, _ = x.shape
 
         def heads(y: Tensor) -> Tensor:
@@ -344,10 +379,30 @@ class GroupedAttention(nn.Module):
         v = heads(self.v_proj(x))
         q = apply_rope(self.q_norm(heads(self.q_proj(x))), cos, sin)
         k = apply_rope(self.k_norm(heads(self.k_proj(x))), cos, sin)
-        y = F.scaled_dot_product_attention(
-            q.to(v.dtype), k.to(v.dtype), v, is_causal=True, enable_gqa=True
-        )
+        if cache is None:
+            y = F.scaled_dot_product_attention(
+                q.to(v.dtype), k.to(v.dtype), v, is_causal=True, enable_gqa=True
+            )
+        else:
+            y = _cached_attention(q.to(v.dtype), k.to(v.dtype), v, cache, layer)
         return self.out_proj(y.transpose(1, 2).reshape(b, t, -1))
+
+
+def _cached_attention(
+    q: Tensor, k: Tensor, v: Tensor, cache: KVCache, layer: int
+) -> Tensor:
+    """Attention der neuen Positionen auf alle im Cache, kausal."""
+    t, start = q.size(2), cache.length
+    k, v = cache.update(layer, k, v)
+    if t == 1:
+        # Ein einzelnes neues Token sieht alle Positionen davor
+        return F.scaled_dot_product_attention(q, k, v, enable_gqa=True)
+    if start == 0:
+        return F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
+    # is_causal richtet die Maske links oben aus, gebraucht wird rechts unten:
+    # Zeile i sieht die Positionen bis start + i
+    mask = torch.ones(t, start + t, dtype=torch.bool, device=q.device).tril(start)
+    return F.scaled_dot_product_attention(q, k, v, attn_mask=mask, enable_gqa=True)
 
 
 class SwiGLU(nn.Module):
@@ -370,8 +425,15 @@ class TransformerBlockV3(nn.Module):
         self.att = GroupedAttention(cfg)
         self.ff = SwiGLU(e, cfg["ffn_dim"])
 
-    def forward(self, x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
-        x = x + self.att(self.norm1(x), cos, sin)
+    def forward(
+        self,
+        x: Tensor,
+        cos: Tensor,
+        sin: Tensor,
+        cache: KVCache | None = None,
+        layer: int = 0,
+    ) -> Tensor:
+        x = x + self.att(self.norm1(x), cos, sin, cache, layer)
         return x + self.ff(self.norm2(x))
 
 
@@ -397,12 +459,30 @@ class GPTModelV3(nn.Module):
                 residual = name.endswith(("att.out_proj.weight", "ff.down.weight"))
                 nn.init.normal_(param, std=0.02 / (2 * n) ** 0.5 if residual else 0.02)
 
-    def forward(self, in_idx: Tensor) -> Tensor:
+    def forward(self, in_idx: Tensor, cache: KVCache | None = None) -> Tensor:
+        """Logits für ``in_idx``. Mit ``cache`` sind das die Positionen ab
+        ``cache.length``, und ihre Keys und Values kommen in den Cache."""
         x = self.tok_emb(in_idx)
         t = x.size(1)
-        for block in self.trf_blocks:
-            x = block(x, self.cos[:t], self.sin[:t])
+        if cache is None:
+            for block in self.trf_blocks:
+                x = block(x, self.cos[:t], self.sin[:t])
+        else:
+            start = cache.length
+            if start + t > cache.max_length:
+                raise ValueError(
+                    f"{start + t} tokens exceed the cache of {cache.max_length}"
+                )
+            cos, sin = self.cos[start : start + t], self.sin[start : start + t]
+            for layer, block in enumerate(self.trf_blocks):
+                x = block(x, cos, sin, cache, layer)
+            cache.length = start + t
         return self.out_head(self.final_norm(x))
+
+    def new_cache(self) -> KVCache:
+        """Leerer KV-Cache für eine Generierung mit bis zu ``context_length``
+        Tokens."""
+        return KVCache(len(self.trf_blocks), self.cos.size(0))
 
 
 MODEL_CLASSES = {

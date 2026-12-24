@@ -421,3 +421,34 @@ class GPTModelV3Test(TestCase):
             block.att.out_proj.weight.std().item(), 0.02 / 4, delta=0.0005
         )
         self.assertAlmostEqual(block.att.q_proj.weight.std().item(), 0.02, delta=0.002)
+
+
+class KVCacheTest(TestCase):
+    """Mit Cache dieselben Logits wie ohne, egal in welchen Stücken."""
+
+    def setUp(self):
+        torch.manual_seed(0)
+        self.model = GPTModelV3(TINY_V3).eval()
+        self.idx = torch.randint(0, 20, (2, 8))
+        self.full = self.model(self.idx)
+
+    def test_token_by_token_matches_full_forward(self):
+        cache = self.model.new_cache()
+        parts = [self.model(self.idx[:, :3], cache)]
+        parts += [self.model(self.idx[:, i : i + 1], cache) for i in range(3, 8)]
+
+        torch.testing.assert_close(torch.cat(parts, dim=1), self.full)
+        self.assertEqual(cache.length, 8)
+
+    def test_several_tokens_after_cached_ones(self):
+        cache = self.model.new_cache()
+        parts = [self.model(self.idx[:, :3], cache), self.model(self.idx[:, 3:], cache)]
+
+        torch.testing.assert_close(torch.cat(parts, dim=1), self.full)
+
+    def test_rejects_more_tokens_than_the_context(self):
+        cache = self.model.new_cache()
+        self.model(self.idx, cache)
+
+        with self.assertRaisesRegex(ValueError, "9 tokens exceed the cache of 8"):
+            self.model(self.idx[:, :1], cache)

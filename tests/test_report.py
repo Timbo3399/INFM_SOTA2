@@ -6,11 +6,20 @@ from unittest import TestCase
 
 import tiktoken
 import torch
+from torch import Tensor
 
 from infm_sota2.data import TextSplits
 from infm_sota2.loop import evaluate
-from infm_sota2.report import ModelReport, complete, generate, longest_copied_span
+from infm_sota2.model import GPTModelV3
+from infm_sota2.report import (
+    ModelReport,
+    complete,
+    generate,
+    iter_generate,
+    longest_copied_span,
+)
 from tests.helpers import MINI_BOOK, tiny_model, write_mini_book
+from tests.test_model import TINY_V3
 
 CPU = torch.device("cpu")
 PROMPT = "Sentence number"
@@ -162,6 +171,56 @@ class GenerateTest(TestCase):
         self.run_generate()
 
         self.assertTrue(self.model.training)
+
+
+class CachedGenerateTest(TestCase):
+    """Mit KV-Cache dieselben Tokens wie ohne."""
+
+    def setUp(self):
+        torch.manual_seed(0)
+        self.model = GPTModelV3({**TINY_V3, "vocab_size": 50, "context_length": 32})
+        self.prompt = torch.randint(0, 50, (1, 5))
+        self.lengths: list[int] = []
+        self.model.register_forward_pre_hook(
+            lambda _module, args: self.lengths.append(args[0].size(1))
+        )
+
+    def tokens(self, use_cache: bool, max_new_tokens: int = 20, **kwargs) -> Tensor:
+        args = {"temperature": 0.0, "top_k": None, "generator": None, **kwargs}
+        steps = iter_generate(
+            self.model,
+            self.prompt,
+            max_new_tokens=max_new_tokens,
+            context_size=32,
+            use_cache=use_cache,
+            **args,
+        )
+        return torch.cat(list(steps), dim=1)
+
+    def test_greedy_and_sampled_tokens_match(self):
+        for label, kwargs in (
+            ("greedy", {}),
+            ("sampled", {"temperature": 1.0, "top_k": 10}),
+        ):
+            with self.subTest(label):
+                torch.manual_seed(1)
+                plain = self.tokens(False, **kwargs)
+                torch.manual_seed(1)
+                self.lengths.clear()
+                cached = self.tokens(True, **kwargs)
+
+                self.assertTrue(torch.equal(cached, plain))
+                # Erst der Prompt, dann jedes neue Token einzeln
+                self.assertEqual(self.lengths, [5] + [1] * 19)
+
+    def test_cache_only_while_prompt_and_answer_fit_the_context(self):
+        # 5 + 28 Tokens, das letzte kommt nie ins Modell: passt genau in 32
+        self.tokens(True, max_new_tokens=28)
+        self.assertEqual(self.lengths[:3], [5, 1, 1])
+
+        self.lengths.clear()
+        self.tokens(True, max_new_tokens=29)
+        self.assertEqual(self.lengths[:3], [5, 6, 7])
 
 
 class CompleteTest(TestCase):

@@ -28,6 +28,7 @@ def iter_generate(
     top_k: int | None,
     generator: torch.Generator | None,
     top_p: float = 1.0,
+    use_cache: bool = False,
 ) -> Iterator[Tensor]:
     """Erzeugt Token für Token, beginnend nach ``idx`` (Shape ``(batch, tokens)``).
 
@@ -35,6 +36,10 @@ def iter_generate(
     ``softmax(logits / temperature)`` gezogen, bei ``top_k`` nur aus den k besten
     und bei ``top_p < 1`` nur aus der Kernmenge mit zusammen ``top_p``
     Wahrscheinlichkeit. ``generator`` muss auf demselben Gerät liegen wie ``idx``.
+
+    Mit ``use_cache`` rechnet ein Modell mit ``new_cache`` (``GPTModelV3``) pro
+    Token nur noch das neue Token, sofern Prompt und Antwort in ``context_size``
+    passen. Sonst geht jedes Token durch den ganzen Kontext.
     """
     if temperature < 0:
         raise ValueError(f"temperature must be >= 0, got {temperature}")
@@ -43,12 +48,22 @@ def iter_generate(
     if not 0.0 < top_p <= 1.0:
         raise ValueError(f"top_p must be in (0, 1], got {top_p}")
 
+    new_cache = getattr(model, "new_cache", None) if use_cache else None
+    # Das letzte Token kommt nie mehr ins Modell
+    fits = idx.size(1) + max_new_tokens - 1 <= context_size
+    cache = new_cache() if new_cache is not None and fits else None
     was_training = model.training
     model.eval()
     try:
-        with torch.no_grad():
-            for _ in range(max_new_tokens):
-                logits = model(idx[:, -context_size:])[:, -1, :]
+        for _ in range(max_new_tokens):
+            # no_grad pro Token: Beim Streaming kann Starlette jedes next() in
+            # einem anderen Thread aufrufen, no_grad gilt aber nur im eigenen
+            with torch.no_grad():
+                if cache is None:
+                    logits = model(idx[:, -context_size:])[:, -1, :]
+                else:
+                    logits = model(idx[:, cache.length :], cache)[:, -1, :]
+                logits = logits.float()
                 if top_k is not None:
                     kth_best = torch.topk(logits, top_k).values[:, -1:]
                     logits = logits.masked_fill(logits < kth_best, -torch.inf)
@@ -61,8 +76,8 @@ def iter_generate(
                     next_id = torch.multinomial(
                         probs, num_samples=1, generator=generator
                     )
-                idx = torch.cat([idx, next_id], dim=1)
-                yield next_id
+            idx = torch.cat([idx, next_id], dim=1)
+            yield next_id
     finally:
         model.train(was_training)
 
