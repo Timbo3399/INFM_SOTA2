@@ -6,12 +6,15 @@ von common.sh und setup.sh mit nachgebauten Befehlen (scontrol, uv, curl).
 Unter Windows fehlt bash, dort werden diese Tests übersprungen.
 """
 
+import contextlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -502,3 +505,183 @@ class InstructJobTest(unittest.TestCase):
 
     def test_missing_init_file_with_equals_sign(self):
         self.check("--init=fehlt.pt")
+
+
+@needs_bash
+class InstructWaitTest(unittest.TestCase):
+    """Mit SOTA2_WAIT_FOR_DONE=1 rechnet das Instruct-Tuning erst nach DONE."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        (self.base / "pyproject.toml").touch()
+        (self.base / "slurm").mkdir()
+        for name in ("common.sh", "train_instruct.sbatch"):
+            shutil.copy(SLURM / name, self.base / "slurm")
+        activate = self.base / ".venv/bin/activate"
+        activate.parent.mkdir(parents=True)
+        activate.touch()
+        self.run_dir = self.base / "hauptlauf"
+        self.run_dir.mkdir()
+        (self.run_dir / "last.pt").touch()
+        self.log = self.base / "calls"
+        self.log.touch()
+        for name, cmd in {
+            "python": 'echo "python $*" >> calls',
+            "scontrol": 'if [[ $1 == show && $2 == job ]]; then echo "   '
+            'MailUser=$FAKE_MAIL_USER MailType=$FAKE_MAIL_TYPE"; else echo node01; fi',
+            "squeue": "if [[ $* == *%l* ]]; then echo 1-00:00:00; "
+            'else printf "$FAKE_QUEUE"; fi',
+            "srun": 'echo "srun $*" >> calls',
+            "sbatch": 'echo "SOTA2_WAIT_FOR_DONE=$SOTA2_WAIT_FOR_DONE '
+            'sbatch $*" >> calls',
+        }.items():
+            write_executable(self.base / name, "#!/bin/bash\n" + cmd + "\n")
+
+    def job(self, rc=0, init=True, **extra):
+        env = dict(
+            os.environ,
+            PATH=str(self.base) + ":" + os.environ["PATH"],
+            SLURM_SUBMIT_DIR=str(self.base),
+            SLURM_JOB_ID="42",
+            SLURM_NNODES="8",
+            SLURM_JOB_NODELIST="node01",
+            SLURM_GPUS_ON_NODE="1",
+            SLURM_JOB_PARTITION="gpu1",
+            SLURM_CPUS_PER_TASK="16",
+            SLURM_MEM_PER_NODE="65536",
+            USER="tester",
+            SOTA2_WAIT_FOR_DONE="1",
+            FAKE_QUEUE="",
+            FAKE_MAIL_USER="team",
+            FAKE_MAIL_TYPE="END,FAIL",
+        )
+        args = ["slurm/train_instruct.sbatch", "--config", "configs/x.toml"]
+        if init:
+            args += ["--init", str(self.run_dir / "last.pt")]
+        result = run_bash(args, env | extra, self.base)
+        self.assertEqual(result.returncode, rc, result.stderr)
+        self.stdout, self.stderr = result.stdout, result.stderr
+        return self.log.read_text()
+
+    def test_without_done_queues_behind_pretraining(self):
+        calls = self.job(FAKE_QUEUE="77\\n78\\n")
+        self.assertEqual(len(calls.splitlines()), 1, calls)
+        for part in [
+            "SOTA2_WAIT_FOR_DONE=1 sbatch",
+            "--dependency=afterok:77:78",
+            "--kill-on-invalid-dep=yes",
+            "--partition=gpu1",
+            "--nodes=8",
+            "--gres=gpu:1",
+            "--cpus-per-task=16",
+            "--time=1-00:00:00",
+            "--mem=65536M",
+            "--mail-type=END,FAIL",
+            "--mail-user=team",
+            f"{self.base}/slurm/train_instruct.sbatch --config configs/x.toml",
+            f"--init {self.run_dir}/last.pt",
+        ]:
+            self.assertIn(part, calls)
+        self.assertNotIn("srun", calls)
+        self.assertNotIn("python", calls)
+        self.assertIn("wartet jetzt auf Job 77:78", self.stdout)
+
+    def test_without_mail_passes_none_on(self):
+        calls = self.job(FAKE_QUEUE="77\\n", FAKE_MAIL_TYPE="NONE")
+        self.assertIn("--dependency=afterok:77 ", calls)
+        self.assertNotIn("--mail", calls)
+
+    def test_with_done_trains(self):
+        (self.run_dir / "DONE").touch()
+        calls = self.job(FAKE_QUEUE="77\\n")
+        self.assertIn("python scripts/train_instruct.py --check", calls)
+        self.assertIn("srun", calls)
+        self.assertNotIn("sbatch", calls)
+
+    def test_broken_chain_fails(self):
+        calls = self.job(rc=1)
+        self.assertIn("abgerissen", self.stderr)
+        self.assertEqual(calls, "")
+
+    def test_without_wait_trains_as_before(self):
+        calls = self.job(FAKE_QUEUE="77\\n", SOTA2_WAIT_FOR_DONE="")
+        self.assertIn("srun", calls)
+        self.assertNotIn("sbatch", calls)
+
+    def test_wait_needs_init(self):
+        self.job(rc=1, init=False)
+        self.assertIn("braucht --init", self.stderr)
+
+
+@needs_bash
+class WandbLiveTest(unittest.TestCase):
+    """Pro neuem Ordner in wandb/ genau ein Live-Sync, alte bleiben unberührt."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        (self.base / "slurm").mkdir()
+        shutil.copy(SLURM / "wandb-live.sh", self.base / "slurm")
+        (self.base / ".venv/bin").mkdir(parents=True)
+        self.calls = self.base / "calls"
+        # Ein Live-Sync läuft lange, so wie der echte während eines Jobs
+        write_executable(
+            self.base / ".venv/bin/wandb",
+            '#!/bin/bash\necho "$WANDB_MODE $*" >> "$CALL_LOG"\nsleep 30\n',
+        )
+        (self.base / "wandb/offline-run-alt").mkdir(parents=True)
+        self.env = dict(os.environ, SOTA2_WANDB_POLL="0.1", CALL_LOG=str(self.calls))
+
+    def start(self) -> subprocess.Popen[bytes]:
+        process = subprocess.Popen(
+            ["bash", "slurm/wandb-live.sh"],
+            cwd=self.base,
+            env=self.env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.addCleanup(self.kill_group, process)
+        return process
+
+    @staticmethod
+    def kill_group(process: subprocess.Popen[bytes]) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+    def lines(self, count: int) -> list[str]:
+        """Wartet, bis ``count`` Aufrufe protokolliert sind, höchstens 10 Sekunden."""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if self.calls.exists():
+                lines = self.calls.read_text(encoding="utf-8").splitlines()
+                if len(lines) >= count:
+                    return lines
+            time.sleep(0.05)
+        self.fail(f"nach 10 Sekunden keine {count} Aufrufe")
+
+    def test_one_live_sync_per_new_folder(self):
+        watcher = self.start()
+        time.sleep(0.5)
+        (self.base / "wandb/offline-run-neu").mkdir()
+        self.assertEqual(
+            self.lines(1), ["online beta sync --live --yes wandb/offline-run-neu"]
+        )
+        second = run_bash(["slurm/wandb-live.sh"], self.env, self.base)
+        self.assertEqual(second.returncode, 1)
+        self.assertIn("läuft schon", second.stderr)
+        # Der Sync läuft weiter, hält aber die Sperre nicht
+        watcher.terminate()
+        watcher.wait()
+        (self.base / "wandb/offline-run-spaeter").mkdir()
+        self.start()
+        lines = self.lines(2)
+        time.sleep(0.5)
+        self.assertEqual(self.calls.read_text(encoding="utf-8").splitlines(), lines)
+        self.assertEqual(
+            lines[1], "online beta sync --live --yes wandb/offline-run-spaeter"
+        )
