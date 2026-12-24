@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from torch import nn
 
+from infm_sota2.instruct import Message, format_conversation
 from infm_sota2.report import iter_generate
 
 FinishReason = Literal["stop", "length"]
@@ -34,17 +35,21 @@ Role = Literal["system", "user", "assistant", "developer"]
 
 @dataclass(frozen=True)
 class SamplingDefaults:
-    """Werte für Anfragen ohne eigene Temperatur, Top-k oder Tokenzahl."""
+    """Werte für Anfragen ohne eigene Temperatur, Top-k oder Tokenzahl.
+
+    ``max_new_tokens=None`` heißt wie bei OpenAI: bis zum EOT-Token oder bis der
+    Kontext voll ist.
+    """
 
     temperature: float = 0.8
     top_p: float = 1.0
     top_k: int | None = 40
-    max_new_tokens: int = 256
+    max_new_tokens: int | None = None
 
 
 @dataclass(frozen=True)
 class SamplingSettings:
-    max_new_tokens: int
+    max_new_tokens: int | None
     temperature: float
     top_p: float
     top_k: int | None
@@ -194,9 +199,9 @@ class ModelEngine:
         self.defaults = defaults or SamplingDefaults()
         self._lock = threading.Lock()
 
-    def encode_prompt(self, text: str) -> list[int]:
-        """Tokenisiert und behält die letzten Tokens, ein Token bleibt frei."""
-        ids = self.tokenizer.encode(text, disallowed_special=())
+    def encode_messages(self, messages: list[ChatMessage]) -> list[int]:
+        """Token wie im Training, links gekürzt, ein Platz bleibt für die Antwort."""
+        ids = encode_chat_prompt(messages, self.tokenizer)
         return ids[-(self.context_length - 1) :]
 
     def complete(
@@ -209,8 +214,11 @@ class ModelEngine:
         """
         if not prompt_ids:
             raise ApiError("prompt is empty", param="messages")
-        max_new_tokens = min(
-            settings.max_new_tokens, self.context_length - len(prompt_ids)
+        room = self.context_length - len(prompt_ids)
+        max_new_tokens = (
+            room
+            if settings.max_new_tokens is None
+            else min(settings.max_new_tokens, room)
         )
         if max_new_tokens < 1:
             raise ApiError("prompt leaves no room for a response", param="messages")
@@ -239,6 +247,7 @@ class ModelEngine:
                 top_k=settings.top_k,
                 generator=generator,
                 top_p=settings.top_p,
+                use_cache=True,
             ):
                 token_id = int(next_id[0, 0])
                 if token_id == self.tokenizer.eot_token:
@@ -270,19 +279,25 @@ class ModelEngine:
             yield Finished(finish_reason, len(generated))
 
 
-def format_chat_prompt(messages: list[ChatMessage]) -> str:
-    """Baut den Prompt im Format des Instruction-Tunings (``### Rolle:``)."""
-    parts: list[str] = []
-    for index, message in enumerate(messages):
-        role = "system" if message.role == "developer" else message.role
-        parts.append(f"### {role.capitalize()}:\n{message.content}")
-        last = index == len(messages) - 1
-        if not (last and message.role == "assistant"):
-            parts.append("\n\n")
-    # Endet die Anfrage mit einer Assistant-Nachricht, setzt das Modell sie fort.
-    if messages[-1].role != "assistant":
-        parts.append("### Assistant:\n")
-    return "".join(parts)
+def encode_chat_prompt(
+    messages: list[ChatMessage], tokenizer: tiktoken.Encoding
+) -> list[int]:
+    """Token genau wie beim Instruction-Tuning, dann ``### Assistant:``.
+
+    Der Verlauf geht durch ``format_conversation``: Nach jeder Antwort steht das
+    EOT-Token, und jedes Stück wird einzeln tokenisiert. Am Stück tokenisiert
+    würde ``"\n\n###"`` zu anderen Token als im Training. Endet die Anfrage mit
+    einer Assistant-Nachricht, setzt das Modell sie fort, ohne EOT dahinter.
+    """
+    history = [
+        Message("system" if m.role == "developer" else m.role, m.content)
+        for m in messages
+    ]
+    started = history.pop().content if history[-1].role == "assistant" else ""
+    ids, _ = format_conversation(history, tokenizer)
+    for text in ("### Assistant:\n", started):
+        ids += tokenizer.encode(text, disallowed_special=())
+    return ids
 
 
 def create_app(engine: ModelEngine) -> FastAPI:
@@ -347,7 +362,7 @@ def create_app(engine: ModelEngine) -> FastAPI:
         request: ChatCompletionRequest,
     ) -> ChatCompletion | StreamingResponse:
         settings = _sampling_settings(engine, request)
-        prompt_ids = engine.encode_prompt(format_chat_prompt(request.messages))
+        prompt_ids = engine.encode_messages(request.messages)
         completion_id = f"chatcmpl-{uuid.uuid4().hex}"
         now = int(time.time())
         if request.stream:

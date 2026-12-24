@@ -23,9 +23,13 @@ from infm_sota2.api import (
     SamplingDefaults,
     SamplingSettings,
     create_app,
-    format_chat_prompt,
+    encode_chat_prompt,
 )
+from infm_sota2.instruct import Message, format_conversation
+from infm_sota2.model import GPTModelV3
+from infm_sota2.report import iter_generate
 from tests.helpers import tiny_model
+from tests.test_model import TINY_V3
 
 MODEL_NAME = "test-model"
 CONTEXT_LENGTH = 16
@@ -53,11 +57,64 @@ class ScriptedModel(nn.Module):
         return logits
 
 
-class FormatChatPromptTest(TestCase):
-    def test_user_prompt_uses_instruction_template(self):
-        prompt = format_chat_prompt([ChatMessage(role="user", content="Hi")])
+class EncodeChatPromptTest(TestCase):
+    """Der Prompt muss Token für Token so aussehen wie im Instruction-Tuning."""
 
-        self.assertEqual(prompt, "### User:\nHi\n\n### Assistant:\n")
+    def setUp(self):
+        self.tokenizer = tiktoken.get_encoding("gpt2")
+
+    def encode(self, *messages: tuple[str, str]) -> list[int]:
+        chat = [ChatMessage(role=role, content=text) for role, text in messages]  # type: ignore[arg-type]
+        return encode_chat_prompt(chat, self.tokenizer)
+
+    def training(self, *messages: tuple[str, str]) -> list[int]:
+        conversation = [Message(role, text) for role, text in messages]
+        return format_conversation(conversation, self.tokenizer)[0]
+
+    def test_user_prompt_uses_instruction_template(self):
+        ids = self.encode(("user", "Hi"))
+
+        self.assertEqual(
+            self.tokenizer.decode(ids), "### User:\nHi\n\n### Assistant:\n"
+        )
+        self.assertEqual(
+            ids,
+            self.training(("user", "Hi")) + self.tokenizer.encode("### Assistant:\n"),
+        )
+
+    def test_history_has_eot_after_each_answer_like_training(self):
+        turns = [
+            ("system", "Be brief."),
+            ("user", "Hi."),
+            ("assistant", "Hello."),
+            ("user", "Why?"),
+        ]
+        ids = self.encode(*turns)
+        prefix = self.training(*turns)
+
+        self.assertEqual(ids[: len(prefix)], prefix)
+        self.assertEqual(ids.count(self.tokenizer.eot_token), 1)
+
+    def test_pieces_are_tokenized_separately_like_training(self):
+        # Am Stück wird "\n\n" vor "###" zu zwei Token statt einem
+        self.assertNotEqual(
+            self.encode(("user", "Hi")),
+            self.tokenizer.encode("### User:\nHi\n\n### Assistant:\n"),
+        )
+
+    def test_trailing_assistant_message_is_continued(self):
+        ids = self.encode(("user", "Hi"), ("assistant", "Sure,"))
+
+        self.assertEqual(
+            self.tokenizer.decode(ids), "### User:\nHi\n\n### Assistant:\nSure,"
+        )
+        self.assertNotIn(self.tokenizer.eot_token, ids)
+
+    def test_developer_counts_as_system(self):
+        self.assertEqual(
+            self.encode(("developer", "Be brief."), ("user", "Hi")),
+            self.encode(("system", "Be brief."), ("user", "Hi")),
+        )
 
 
 class EngineTest(TestCase):
@@ -119,6 +176,66 @@ class EngineTest(TestCase):
         self.assertEqual(seen, "abc")
         assert finished is not None
         self.assertEqual(finished.finish_reason, "stop")
+
+    def test_without_max_tokens_until_the_context_is_full(self):
+        engine = self.engine(self.tokenizer.encode(" a"))
+
+        events = list(
+            engine.complete(self.prompt_ids, self.settings(max_new_tokens=None))
+        )
+
+        finished = events[-1]
+        assert isinstance(finished, Finished)
+        self.assertEqual(finished.finish_reason, "length")
+        self.assertEqual(
+            finished.completion_tokens, CONTEXT_LENGTH - len(self.prompt_ids)
+        )
+
+
+class CachedEngineTest(TestCase):
+    """GPTModelV3 generiert in der API mit KV-Cache, mit demselben Ergebnis."""
+
+    def test_same_text_as_without_cache(self):
+        torch.manual_seed(0)
+        model = GPTModelV3({**TINY_V3, "vocab_size": VOCAB_SIZE, "context_length": 32})
+        tokenizer = tiktoken.get_encoding("gpt2")
+        engine = ModelEngine(model, tokenizer, MODEL_NAME, 32)
+        prompt_ids = engine.encode_messages([ChatMessage(role="user", content="Hi")])
+        settings = SamplingSettings(
+            max_new_tokens=None,
+            temperature=0.0,
+            top_p=1.0,
+            top_k=None,
+            stop=(),
+            seed=None,
+        )
+        lengths: list[int] = []
+        model.register_forward_pre_hook(
+            lambda _m, args: lengths.append(args[0].size(1))
+        )
+
+        events = list(engine.complete(prompt_ids, settings))
+
+        self.assertEqual(lengths[:2], [len(prompt_ids), 1])
+        plain = iter_generate(
+            model,
+            torch.tensor([prompt_ids]),
+            max_new_tokens=32 - len(prompt_ids),
+            context_size=32,
+            temperature=0.0,
+            top_k=None,
+            generator=None,
+        )
+        expected = []
+        for next_id in plain:
+            if int(next_id) == tokenizer.eot_token:
+                break
+            expected.append(int(next_id))
+        text = "".join(event.text for event in events if isinstance(event, Delta))
+        self.assertEqual(text, tokenizer.decode(expected))
+        finished = events[-1]
+        assert isinstance(finished, Finished)
+        self.assertEqual(finished.completion_tokens, len(expected))
 
 
 class ApiTest(IsolatedAsyncioTestCase):

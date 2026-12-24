@@ -271,6 +271,8 @@ Ein Instruct-Tuning, das schon mit `--dependency=afterok` hinter dem wartenden J
    scp of_<HSO-Kürzel>@uc3.scc.kit.edu:<Pfad>/checkpoints/instruct-hauptlauf-gpus4.pth .
    ```
 
+   Als Chat-API für die Arena ausliefern: [api.md](api.md#starten).
+
 ## 3. W&B beobachten und reagieren
 
 Der Run liegt im Projekt [`SOTA_2`](https://wandb.ai/hochschule-offenburg/SOTA_2), Gruppe `hauptlauf`. Unter „Logs“ steht dort auch die Ausgabe des Jobs. So sehen alle, was passiert, nicht nur die Person, die gestartet hat.
