@@ -1,6 +1,6 @@
 # Hauptlauf über die Ferien: Entwurf
 
-Stand: dritte Fassung vom 19.12.2026, von der Gruppe freigegeben. Am 20.12.2026 geändert: DCLM kommt zu FineWeb-Edu dazu, das Instruct-Tuning nimmt smol-smoltalk statt SmolTalk. Umgesetzt wird nach dem [Umsetzungsplan](2026-12-19-hauptlauf-plan.md). Ausgangsstand ist `main` bei Commit `aee6aeb`. Die Anleitung für die Gruppe steht in [docs/hauptlauf.md](../hauptlauf.md).
+Stand: dritte Fassung vom 19.12.2026, von der Gruppe freigegeben. Am 20.12.2026 geändert: DCLM kommt zu FineWeb-Edu dazu, das Instruct-Tuning nimmt smol-smoltalk statt SmolTalk. Am 24.12.2026 ergänzt: Verlängerung auf 80 Mrd. Tokens mit einem zweiten Durchgang, siehe [Nachtrag](#nachtrag-vom-24122026-verlängerung). Umgesetzt wird nach dem [Umsetzungsplan](2026-12-19-hauptlauf-plan.md). Ausgangsstand ist `main` bei Commit `aee6aeb`. Die Anleitung für die Gruppe steht in [docs/hauptlauf.md](../hauptlauf.md).
 
 ## Warum
 
@@ -258,3 +258,11 @@ Dazu ein Durchlauf von Hand vor dem Merge: ein Mini-Lauf auf der CPU, angehalten
 - Wie RoPE und die Memory-Map umgesetzt sind, ohne neue Abhängigkeit.
 - Wie viele Prozesse `prepare-tokens` nutzt.
 - Die Größen in `smoke-pretrain.toml` und in den Test-Configs.
+
+## Nachtrag vom 24.12.2026: Verlängerung
+
+Job 1 pausierte am 24.12. bei Schritt 28 835 nach 30,2 Mrd. Tokens, mit rund 0,42 Mrd. Tokens pro Stunde. Mit 40 Mrd. wäre das Pre-Training am 26.12. fertig. Bis zur Arena am 06.01. bleibt mehr Zeit, deshalb wächst das Budget auf 80 Mrd. Tokens, noch bevor der Abfall beginnt.
+
+- **Daten:** Die 51 Mrd. Tokens reichen dafür nicht. Statt neue Dateien zu laden und zu tokenisieren, kommt ein zweiter Durchgang durch dieselben, mit Links `pass2-*` ([hauptlauf.md, 2.8](../hauptlauf.md#28-verlängern)). Neue Dateien hätten vor dem Start von Job 2 fertig sein müssen: Job 2 läuft über die 51 Mrd. hinaus, nimmt neue Dateien aber nur beim Start. Bis zu vier Durchgänge sind fast so gut wie neue Daten ([Muennighoff et al. 2023](https://arxiv.org/abs/2305.16264)). Die Regel aus Abschnitt 2 gilt weiter: Ohne die Links bricht ein zu großes Budget vor dem Start ab, Daten werden nie still wiederholt.
+- **Warum 80 Mrd.:** Job 2 endet nach 72 Stunden bei rund 60 Mrd. Job 3 braucht für den Rest rund 46 Stunden und behält rund 25 Stunden Reserve, bei 85 Mrd. wären es nur rund 13. Reicht die Reserve nicht, braucht es einen vierten Job und damit wohl einen Tag mehr Warteschlange. Grob nach Chinchilla brächten die 5 Mrd. mehr nur noch rund 0,006 im Loss.
+- **Ablauf:** Der Abfall beginnt bei Schritt 61 034 (64 Mrd. Tokens), das Ende ist Schritt 76 293. Das Budget steht per `scripts/raise_budget.py` in `last.pt`, so behält der wartende Job 2 seinen Platz. Das Instruct-Tuning wartet mit `SOTA2_WAIT_FOR_DONE=1` in der Warteschlange und rechnet erst nach `DONE`. `slurm/wandb-live.sh` startet auf dem Login-Knoten den Live-Sync für jeden neuen Job.

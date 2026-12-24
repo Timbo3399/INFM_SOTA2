@@ -146,7 +146,7 @@ sbatch slurm/prepare-tokens.sbatch \
 - Bricht der Job ab, schickt man ihn einfach noch einmal ab. Fertige Dateien werden übersprungen.
 - Erst danach den Hauptlauf starten. Der erste Start mischt alle Dateien, die dann im Ordner liegen. DCLM-Dateien, die erst später dazukommen, kämen erst ganz am Ende dran statt gemischt.
 
-Bestehende Token-Dateien müssen unverändert bleiben. Für ein größeres Budget kann man während einer Pause weitere Trainingsdateien hinzufügen, aus beiden Quellen im Verhältnis 60 zu 40. Beim Fortsetzen mischt das Training deren Fenster separat und hängt sie an die bisherige Reihenfolge an.
+Bestehende Token-Dateien müssen unverändert bleiben. Für ein größeres Budget kann man während einer Pause weitere Trainingsdateien hinzufügen, aus beiden Quellen im Verhältnis 60 zu 40. Beim Fortsetzen mischt das Training deren Fenster separat und hängt sie an die bisherige Reihenfolge an. Ohne neue Dateien geht es mit einem zweiten Durchgang durch dieselben, siehe 2.8.
 
 ### 2.4 Kette testen
 
@@ -207,7 +207,29 @@ Das ist nötig, wenn absehbar ist, dass die Cluster-Zeit nicht reicht. Ein Grund
 
 Das Training verwendet nur vollständige globale Batches. Das neue Budget steht gleich nach dem Start in `last.pt`. Spätere Jobs brauchen `--tokens` nicht mehr.
 
-### 2.8 Nach dem Hauptlauf
+### 2.8 Verlängern
+
+Bleibt mehr Cluster-Zeit als gedacht, darf das Budget wachsen. Das geht nur, bis der Abfall der Lernrate beginnt, also bis 80 % des bisherigen Budgets. Danach lässt es sich nur noch senken.
+
+Die Token-Dateien reichen für 51 Mrd. Tokens. Für mehr gibt es einen zweiten Durchgang: Jede Trainingsdatei kommt als Link `pass2-<Name>` ein zweites Mal in den Ordner. Beim nächsten Start hängt das Training deren Fenster an wie neue Dateien, separat gemischt. Nach dem ersten Durchgang sieht es so jedes Fenster ein zweites Mal, in neuer Reihenfolge. Das schadet kaum: In [Muennighoff et al. 2023](https://arxiv.org/abs/2305.16264) waren bis zu vier Durchgänge fast so gut wie neue Daten. Neue Dateien aus 2.2 und 2.3 gingen auch, müssen aber fertig sein, bevor der Job startet, der sie braucht.
+
+`scripts/raise_budget.py` ändert das Budget direkt in `last.pt`. So behält ein wartender Job seinen Platz in der Warteschlange, den ein neues Abschicken mit `--tokens` wie in 2.7 kostet.
+
+1. Es darf kein Job rechnen: `squeue --name=sota2-pretrain` zeigt `PD` oder nichts. Läuft einer, erst anhalten (2.6). Das Skript prüft das auch, aber nur für die eigenen Jobs.
+2. Erst ansehen, was passiert, auf dem Login-Knoten im eigenen Klon:
+
+   ```bash
+   .venv/bin/python scripts/raise_budget.py --config configs/hauptlauf.toml \
+     --tokens 80_000_000_000 --second-pass --dry-run
+   ```
+
+   Es zeigt den Stand, wo der Abfall neu beginnt, wo der Lauf endet und ab welchem Schritt der zweite Durchgang kommt. Die Warnung zu NumPy davor ist harmlos.
+3. Denselben Befehl ohne `--dry-run`. Er legt die Links an, schreibt `last.pt` neu, rund 12 GB, und liest das Budget zur Kontrolle zurück. Hat der Abfall schon begonnen oder reichen die Daten nicht, bricht er ab und ändert nichts.
+4. Beim nächsten Start steht im Log `Fortgesetzt bei Schritt …, Budget 80000000000 Tokens`.
+
+Ein Instruct-Tuning, das schon mit `--dependency=afterok` hinter dem wartenden Job steht, würde nun mitten im Lauf starten. Es muss weg (`scancel <Job-ID>`) und mit `SOTA2_WAIT_FOR_DONE=1` neu in die Warteschlange (2.9).
+
+### 2.9 Nach dem Hauptlauf
 
 1. In `"$SOTA2_CHECKPOINT_DIR/hauptlauf"` liegt die Datei `DONE`.
 2. **Sichern:** Auf dem eigenen Rechner einmal den letzten Stand holen, rund 12 GB mit Modell und Optimizer:
@@ -230,6 +252,18 @@ Das Training verwendet nur vollständige globale Batches. Das neue Budget steht 
    ```
 
    smol-smoltalk ist die Teilmenge von SmolTalk, die Hugging Face für seine kleinen Modelle nimmt, siehe [Entwurf](plans/2026-12-19-hauptlauf-design.md#6-instruct-tuning-ab-eigenem-checkpoint). Das Skript fordert 64 GB Hauptspeicher an, gedacht für DACHS mit einer GPU pro Knoten. Hier hält jeder der 4 Prozesse ganz smol-smoltalk im Speicher, an einer der vier Dateien gemessen und hochgerechnet rund 22 GB. Deshalb `--mem=200G`, ein Knoten hat 768 GB. Das Instruct-Tuning kann nicht fortsetzen, deshalb die großzügige Zeit.
+
+   **Schon vorher einreihen:** Mit `SOTA2_WAIT_FOR_DONE=1` darf das Instruct-Tuning in die Warteschlange, während das Vortraining noch rechnet oder wartet. `<Job-ID>` ist der Job der Kette, den `squeue --name=sota2-pretrain` zeigt:
+
+   ```bash
+   SOTA2_WAIT_FOR_DONE=1 sbatch --dependency=afterok:<Job-ID> --kill-on-invalid-dep=yes \
+     --mail-type=END,FAIL --mail-user="$SOTA2_MAIL" \
+     --partition=gpu_h100 --gres=gpu:4 --mem=200G --time=24:00:00 slurm/train_instruct.sbatch \
+     --config configs/instruct-hauptlauf.toml --init "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"
+   ```
+
+   - Liegt beim Start noch kein `DONE` neben `last.pt`, reiht sich der Job hinter den nächsten Job der Kette ein, mit denselben Ressourcen und Mails, und endet nach Sekunden. Im Log steht dann `Noch kein DONE: Das Instruct-Tuning wartet jetzt auf Job …`, und mit `END` kommt eine kurze Mail. Die Mail nach Stunden ist das fertige Instruct-Tuning.
+   - Stürzt ein Job der Kette ab, löscht Slurm das Instruct-Tuning aus der Warteschlange (`--kill-on-invalid-dep=yes`). Endet die Kette mit `STOP`, endet es mit dem Fehler `Die Kette ist abgerissen`. In beiden Fällen nach dem Neustart der Kette neu einreihen.
 
 4. **Sichern:** Das Ergebnis des Instruct-Tunings heißt `instruct-hauptlauf-gpus4.pth`. Es liegt direkt in `$SOTA2_CHECKPOINT_DIR`, nicht in `hauptlauf/`. Auf dem eigenen Rechner holen:
 
@@ -263,6 +297,17 @@ fi
 - Ordner und Log gibt es nur im Klon der Person, die abgeschickt hat. Die Nachfolger der Kette laufen unter ihrem Konto, deshalb startet auch nur sie deren Live-Sync.
 - Stürzt der Job ab, kann der Live-Sync hängen bleiben. Dann beendet ihn `pkill -f "wandb beta sync"`.
 
+**Für die ganze Kette auf einmal** startet `slurm/wandb-live.sh` für jeden neuen Ordner in `wandb/` genau einen Live-Sync, auch für die Nachfolger, die die Kette selbst abschickt, und fürs Instruct-Tuning. Einmal auf dem Login-Knoten im eigenen Klon:
+
+```bash
+setsid nohup bash slurm/wandb-live.sh > logs/wandb-live.log 2>&1 < /dev/null &
+```
+
+- Ordner, die beim ersten Start schon da sind, fasst es nicht an. Für sie gilt der Block oben. Danach den Block oben nicht mehr nehmen, sonst laufen zwei Syncs für denselben Ordner.
+- Es schaut alle 10 Minuten nach. `logs/wandb-live.log` zeigt jeden gestarteten Sync, `logs/wandb-live/<Ordner>.log` dessen Ausgabe.
+- Ob der Login-Knoten es tagelang laufen lässt, ist nicht ausprobiert. Zeigt `pgrep -u "$USER" -f slurm/wandb-live.sh` nichts mehr, einfach neu starten. Es holt die Ordner nach, die inzwischen dazugekommen sind, und startet für keinen Ordner einen zweiten Sync. Das gilt auch, wenn es auf einem anderen Login-Knoten noch läuft: `pgrep` findet es nur auf dem Knoten, auf dem es gestartet wurde.
+- Beenden: `pkill -u "$USER" -f slurm/wandb-live.sh`. Schon gestartete Syncs laufen weiter.
+
 Ohne Live-Sync zeigt W&B erst nach dem Job etwas. Bis dahin steht alles Wichtige im Log `logs/sota2-pretrain-<Job-ID>.out`. Bei jeder Validierung, alle 1000 Schritte, kommt dort eine Zeile mit Schritt, Tokens, Zug- und Validierungs-Loss, Tokens/s und Restzeit. Auf dem bwUniCluster ist das etwa alle 45 Minuten, auf DACHS nur alle zwei bis drei Stunden. Dazwischen zeigt `ls -l "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"`, dass der Job lebt, denn die Datei wird alle 30 Minuten neu geschrieben. Die Person schaut zweimal am Tag hinein und schreibt den Stand in die Gruppe. Nach jedem Job lädt sie dessen Ordner hoch, den neuesten in `wandb/`, auf dem Login-Knoten in ihrem Klon. Ordner, die schon hochgeladen sind, nicht noch einmal:
 
 ```bash
@@ -274,7 +319,7 @@ WANDB_MODE=online .venv/bin/wandb sync "$(ls -td wandb/offline-run-* | head -n 1
 | Kurve | normal |
 |---|---|
 | `train/loss` | beginnt bei rund 10,8, fällt in den ersten paar hundert Schritten steil, dann langsam weiter. Kleine Zacken, die nach einigen hundert Schritten wieder weg sind, sind normal. |
-| `val/loss` | fällt mit dem Zug-Loss. Die Validierung ist nur FineWeb-Edu, das Training zu 40 % DCLM, deshalb kann ein gleichbleibender Abstand zwischen beiden liegen. Jeder Text kommt nur einmal vor, deshalb laufen beide nicht auseinander. |
+| `val/loss` | fällt mit dem Zug-Loss. Die Validierung ist nur FineWeb-Edu, das Training zu 40 % DCLM, deshalb kann ein gleichbleibender Abstand zwischen beiden liegen. Im ersten Durchgang kommt jeder Text nur einmal vor, deshalb laufen beide nicht auseinander. Im zweiten Durchgang (2.8) fällt der Zug-Loss etwas schneller, weil das Modell die Fenster schon kennt. |
 | `train/lr` | steigt in den ersten 2000 Schritten auf 3e-4, bleibt dann gleich und fällt in den letzten 20 % der Schritte gerade auf 3e-5 |
 | `train/grad_norm` | meist unter 1, einzelne Spitzen sind normal. In den ersten paar hundert Schritten liegt die Norm oft über 1, auch das ist normal. |
 | `throughput/tokens_per_second` | eine flache Linie; der Wert aus der ersten Stunde ist der Vergleich. Der erste Punkt ist niedrig, weil der Job dann noch kompiliert. Alle 30 Minuten knickt die Linie kurz ein, dann schreibt der Job den Checkpoint. Das kostet 10 bis 20 Sekunden. |
@@ -296,7 +341,7 @@ Die Zahlen hier sind Faustregeln.
 | Im Log ein anderer Fehler | unklar | nicht blind neu abschicken, in der Gruppe melden |
 | `train/loss` springt um mehr als 0,5 hoch und kommt nach 1000 Schritten nicht zurück | das Training ist instabil | anhalten (2.6) und in der Gruppe melden |
 | `train/grad_norm` steigt über Stunden stetig an | oft der Vorbote eines Loss-Sprungs | beobachten, beim nächsten Blick in der Gruppe ansprechen |
-| `val/loss` steigt, während `train/loss` fällt | sollte bei einem Durchgang nie passieren, eher ein Fehler in den Daten | anhalten (2.6) und in der Gruppe melden |
+| `val/loss` steigt, während `train/loss` fällt | sollte im ersten Durchgang nie passieren, eher ein Fehler in den Daten. Im zweiten Durchgang (2.8) hieße es, dass das Modell auswendig lernt | anhalten (2.6) und in der Gruppe melden |
 | Tokens/s mehr als 20 % unter dem Wert der ersten Stunde, länger als eine Stunde | ein langsamer Knoten oder ein überlastetes Dateisystem | anhalten und fortsetzen (2.6), dann bekommt der Job oft andere Knoten |
 | `last.pt` seit über einer Stunde nicht neu geschrieben (`ls -l "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"`), aber `squeue` zeigt den Job als `R` | der Job hängt | Die Person, die abgeschickt hat, löscht ihn mit `scancel <Job-ID>` und schickt neu ab (2.5). Verloren sind höchstens 30 Minuten. |
 | Offline: W&B zeigt seit über einer Stunde keinen neuen Punkt, `last.pt` wird aber weiter alle 30 Minuten geschrieben | Der Live-Sync ist abgebrochen, der Job rechnet weiter | den Job nicht anfassen, die Daten bleiben im Ordner. Den Live-Sync nicht einfach neu starten, ob W&B die Punkte dann doppelt anlegt, ist nicht ausprobiert. In der Gruppe melden. |
@@ -361,7 +406,7 @@ SOTA2_STOP_MINUTES=5 sbatch --partition=gpu1 --nodes=1 --gres=gpu:1 --cpus-per-t
 
 Der Rest wie in 2.4. Am 20.12.2026 lief der Test durch: Job 1 pausierte bei Schritt 546, Job 2 machte mit `Fortgesetzt bei Schritt 546` weiter und endete nach `STOP` mit `Angehalten (STOP)`. Ein Job 3 kam nicht.
 
-### Zu 2.5 bis 2.7: Hauptlauf abschicken, fortsetzen, früher beenden
+### Zu 2.5 bis 2.8: Hauptlauf abschicken, fortsetzen, früher beenden, verlängern
 
 Mit 8 Knoten und kleineren Micro-Batches, weil die L40S nur 48 GB hat:
 
@@ -377,8 +422,10 @@ sbatch --partition=gpu1 --nodes=8 --gres=gpu:1 --cpus-per-task=16 --mem=64G --ma
 - In der ersten Stunde gemessen: rund 126 000 Tokens/s, also 0,45 Mrd. Tokens pro Stunde. 40 Mrd. Tokens brauchen damit rund 88 Stunden, also zwei Jobs der Kette. Job 1 schafft etwa 32 Mrd. Liegt der Wert länger als eine Stunde unter 100 000, gilt die Zeile dazu in der Tabelle in Abschnitt 3.
 - Mit `--nodes=16` geht es fast doppelt so schnell, so viele freie Knoten gibt es aber seltener. `sinfo_t_idle` zeigt, wie viele gerade frei sind. Die Knotenzahl darf sich beim Fortsetzen ändern: Die Batchgröße bleibt 512 und die Reihenfolge der Daten gleich, nur die Accumulation passt sich an. So steht es im Code, ausprobiert ist es nicht.
 - Wartet der Job länger als einen Tag, mit `--nodes=4` statt 8 neu abschicken.
+- Job 1 pausierte am 24.12.2026 an der 72-Stunden-Grenze bei Schritt 28 835, also nach 30,2 Mrd. Tokens. Das sind rund 400 Schritte oder 0,42 Mrd. Tokens pro Stunde, mit Start, Validierung und Checkpoints. Ein Job der Kette schafft damit rund 30 Mrd. Tokens. Für den Nachfolger schätzte `squeue --start` rund einen Tag Wartezeit.
+- Verlängern (2.8) geht hier genauso, das Skript läuft auf dem Login-Knoten. `sinfo` dürfen Nutzer auf DACHS nicht aufrufen (`Access/permission denied`), `squeue` und `scontrol show job` schon.
 
-### Zu 2.8: Nach dem Hauptlauf
+### Zu 2.9: Nach dem Hauptlauf
 
 Sichern wie dort, nur vom Login-Knoten von DACHS. Jedes `scp` fragt nach OTP und Service-Passwort:
 
@@ -391,6 +438,15 @@ scp of_<HSO-Kürzel>@dachs-login.hs-esslingen.de:<Pfad>/checkpoints/hauptlauf/la
 ```bash
 sbatch --nodes=8 --mem=64G --time=24:00:00 slurm/train_instruct.sbatch \
   --config configs/instruct-hauptlauf.toml --init "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"
+```
+
+Schon während des Vortrainings eingereiht, wie in 2.9:
+
+```bash
+SOTA2_WAIT_FOR_DONE=1 sbatch --dependency=afterok:<Job-ID> --kill-on-invalid-dep=yes \
+  --mail-type=END,FAIL --mail-user="$SOTA2_MAIL" --nodes=8 --mem=64G --time=24:00:00 \
+  slurm/train_instruct.sbatch --config configs/instruct-hauptlauf.toml \
+  --init "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"
 ```
 
 Das Ergebnis heißt dann `instruct-hauptlauf-gpus8.pth` und liegt direkt in `$SOTA2_CHECKPOINT_DIR`.

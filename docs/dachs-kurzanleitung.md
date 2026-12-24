@@ -31,7 +31,7 @@ sbatch --partition=gpu1 --nodes=8 --gres=gpu:1 --cpus-per-task=16 --mem=64G --ma
   slurm/pretrain.sbatch --config configs/hauptlauf.toml --micro-batch-size 4
 ```
 
-Derselbe Befehl startet den Lauf oder macht beim letzten Stand weiter. Nach 72 Stunden schickt der Job den nächsten selbst ab, insgesamt dauert der Lauf rund 88 Stunden.
+Derselbe Befehl startet den Lauf oder macht beim letzten Stand weiter. Nach 72 Stunden schickt der Job den nächsten selbst ab. Mit 40 Mrd. Tokens dauert der Lauf rund 88 Stunden, verlängert entsprechend länger.
 
 ## 3. In W&B mitschauen
 
@@ -44,6 +44,12 @@ nohup env WANDB_MODE=online .venv/bin/wandb beta sync --live --yes "$run" > logs
 
 Dann zeigt W&B den Run im Projekt `SOTA_2`, Gruppe `hauptlauf`. Kurze Einbrüche der GPU-Auslastung sind normal.
 
+Für alle späteren Jobs auf einmal, auch die Nachfolger und das Instruct-Tuning, einmal starten und dann den Block oben nicht mehr nehmen ([Abschnitt 3](hauptlauf.md#3-wb-beobachten-und-reagieren)):
+
+```bash
+cd ~/INFM_SOTA2 && setsid nohup bash slurm/wandb-live.sh > logs/wandb-live.log 2>&1 < /dev/null &
+```
+
 ## 4. Zweimal am Tag nachsehen
 
 ```bash
@@ -55,6 +61,7 @@ grep -h '^Schritt' ~/INFM_SOTA2/logs/sota2-pretrain-*.out | tail -n 1   # Loss u
 - **`last.pt` ist über eine Stunde alt, der Job läuft aber:** Er hängt. Die Person, die abgeschickt hat, löscht ihn mit `scancel <Job-ID>` und macht Schritt 2.
 - **`squeue` zeigt nichts, aber weder `DONE` noch `STOP` liegt da:** Der Job ist abgestürzt. Jede Person kann Schritt 2 wiederholen.
 - **Anhalten:** `touch "$SOTA2_CHECKPOINT_DIR/hauptlauf/STOP"`. Weiter geht es mit `rm` derselben Datei und Schritt 2.
+- **Verlängern:** nur bevor der Abfall der Lernrate beginnt, mit `scripts/raise_budget.py`, siehe [2.8](hauptlauf.md#28-verlängern).
 
 ## 5. Nach dem Pre-Training
 
@@ -66,3 +73,5 @@ uv pip install --python .venv/bin/python pyarrow
 sbatch --nodes=8 --mem=64G --time=24:00:00 slurm/train_instruct.sbatch \
   --config configs/instruct-hauptlauf.toml --init "$SOTA2_CHECKPOINT_DIR/hauptlauf/last.pt"
 ```
+
+Das Instruct-Tuning kann auch schon vorher in die Warteschlange, mit `SOTA2_WAIT_FOR_DONE=1`. Es startet dann von selbst nach `DONE`, siehe [Zu 2.9](hauptlauf.md#zu-29-nach-dem-hauptlauf).
